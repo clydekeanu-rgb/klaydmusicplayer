@@ -2,6 +2,7 @@ import { Innertube, ClientType } from 'youtubei.js';
 
 let ytMusicPromise: Promise<Innertube> | null = null;
 let ytIosPromise: Promise<Innertube> | null = null;
+let ytAndroidPromise: Promise<Innertube> | null = null;
 
 export function getYtMusic(): Promise<Innertube> {
   if (!ytMusicPromise) {
@@ -26,4 +27,21 @@ export function getYtIos(): Promise<Innertube> {
     });
   }
   return ytIosPromise!;
+}
+
+export function getYtAndroid(): Promise<Innertube> {
+  if (!ytAndroidPromise) {
+    ytAndroidPromise = Innertube.create({
+      client_type: ClientType.ANDROID,
+      cache: undefined,
+    }).catch((err: unknown) => {
+      ytAndroidPromise = null;
+      throw err;
+    });
+  }
+  return ytAndroidPromise!;
+}
+
+export function getClientUserAgent(yt: Innertube): string {
+  return yt.session?.context?.client?.userAgent || '';
 }

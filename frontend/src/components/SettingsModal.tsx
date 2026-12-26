@@ -1,7 +1,18 @@
 import React, { useState } from 'react';
-import { X, Sliders, Radio, Server, Zap, Globe, CheckCircle2, AlertCircle } from 'lucide-react';
-import { PlayerSettings } from '../types';
-import { setCustomApiBase } from '../services/api';
+import {
+  X,
+  Sliders,
+  Radio,
+  Server,
+  Zap,
+  Globe,
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  Headphones,
+} from 'lucide-react';
+import { PlayerSettings, PlaybackEngineMode } from '../types';
+import { setCustomApiBase, checkApiHealth } from '../services/api';
 
 interface SettingsModalProps {
   settings: PlayerSettings;
@@ -9,6 +20,12 @@ interface SettingsModalProps {
   onClose: () => void;
   onUpdateSettings: (newSettings: Partial<PlayerSettings>) => void;
 }
+
+const ENGINE_OPTIONS: Array<{ value: PlaybackEngineMode; label: string; desc: string }> = [
+  { value: 'auto', label: 'Auto', desc: 'HTML5 background audio with YouTube embed fallback' },
+  { value: 'html5', label: 'HTML5', desc: 'Direct background audio only (strict lock-screen mode)' },
+  { value: 'youtube', label: 'Embed', desc: 'Legacy YouTube iframe (may pause when screen locks)' },
+];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
@@ -19,20 +36,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [apiUrl, setApiUrl] = useState(() => {
     return (typeof window !== 'undefined' ? localStorage.getItem('ytm_api_base') : '') || '';
   });
-  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle');
+  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'ok' | 'warn' | 'fail'>('idle');
+  const [testMessage, setTestMessage] = useState<string>('');
 
   const handleTestApi = async (urlToTest: string) => {
     setTestStatus('testing');
-    const base = urlToTest.trim() || '/api';
-    const cleanBase = base.endsWith('/api') ? base : `${base.replace(/\/$/, '')}/api`;
-    try {
-      const res = await fetch(`${cleanBase}/health`, { signal: AbortSignal.timeout(4000) });
-      if (res.ok) {
-        setTestStatus('ok');
-      } else {
-        setTestStatus('fail');
-      }
-    } catch {
+    setTestMessage('');
+    const result = await checkApiHealth(urlToTest, 20000);
+    setTestMessage(result.message);
+    if (result.ok && result.hasStreaming) {
+      setTestStatus('ok');
+    } else if (result.ok && !result.hasStreaming) {
+      setTestStatus('warn');
+    } else {
       setTestStatus('fail');
     }
   };
@@ -45,8 +61,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 select-none animate-in fade-in duration-150">
-      <div className="bg-[#121216] border border-white/10 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-6 relative">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 select-none animate-in fade-in duration-150 overflow-y-auto">
+      <div className="bg-[#121216] border border-white/10 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-5 relative my-auto max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/5 pb-4">
           <div className="flex items-center gap-2.5">
@@ -63,8 +79,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Settings List */}
         <div className="space-y-5">
+          {/* Background Audio / Playback Engine */}
+          <div className="space-y-2.5">
+            <span className="text-sm font-semibold text-white flex items-center gap-2">
+              <Headphones className="w-4 h-4 text-emerald-400" />
+              Background Audio Engine
+            </span>
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.08]">
+              {ENGINE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onUpdateSettings({ playbackEngine: opt.value })}
+                  className={`py-2 px-2 rounded-xl text-xs font-semibold transition-all ${
+                    settings.playbackEngine === opt.value
+                      ? 'bg-red-500 text-white shadow-md shadow-red-500/30'
+                      : 'text-white/60 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-white/50 leading-relaxed">
+              {ENGINE_OPTIONS.find((o) => o.value === settings.playbackEngine)?.desc}. Uses native HTML5 <code className="text-white/70">&lt;audio&gt;</code> streaming for iOS &amp; Android lock-screen playback.
+            </p>
+          </div>
+
+          {/* Audio Quality */}
+          <div className="flex items-center justify-between pt-3 border-t border-white/5 gap-3">
+            <div className="space-y-0.5">
+              <span className="text-sm font-semibold text-white">Audio Quality</span>
+              <p className="text-[11px] text-white/50">MP4/AAC stream bitrate preference.</p>
+            </div>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.05] border border-white/[0.08] shrink-0">
+              {(['auto', 'high', 'medium'] as const).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => onUpdateSettings({ audioQuality: q })}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize transition-all ${
+                    settings.audioQuality === q
+                      ? 'bg-white text-black'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Crossfade Duration Slider */}
-          <div className="space-y-2">
+          <div className="space-y-2 pt-3 border-t border-white/5">
             <div className="flex items-center justify-between text-sm">
               <span className="font-semibold text-white flex items-center gap-2">
                 <Zap className="w-4 h-4 text-amber-400" />
@@ -74,8 +141,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {settings.crossfadeDuration === 0 ? 'Off (Gapless)' : `${settings.crossfadeDuration}s`}
               </span>
             </div>
-            <p className="text-xs text-white/50 leading-relaxed">
-              Smoothly blends out the ending song while ramping up the next song using dual Web Audio API GainNodes.
+            <p className="text-[11px] text-white/50 leading-relaxed">
+              Blends songs on desktop and Android foreground playback. On iOS (read-only volume) and while locked, playback uses single-element handoff.
             </p>
             <input
               type="range"
@@ -100,11 +167,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Radio className="w-4 h-4 text-red-400" />
                 Auto-Queue Smart Radio
               </span>
-              <p className="text-xs text-white/50">
-                Automatically fetches and queues similar songs when your queue reaches the end.
+              <p className="text-[11px] text-white/50">
+                Pre-fetches and queues similar songs before your queue reaches the end.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => onUpdateSettings({ autoQueueRadio: !settings.autoQueueRadio })}
               className={`w-12 h-6 rounded-full transition-colors relative shrink-0 ${
                 settings.autoQueueRadio ? 'bg-red-500' : 'bg-white/20'
@@ -126,11 +194,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Backend API Server
               </span>
               {testStatus === 'testing' && (
-                <span className="text-white/40 text-[11px]">Testing...</span>
+                <span className="text-white/40 text-[11px]">Testing / waking...</span>
               )}
               {testStatus === 'ok' && (
                 <span className="text-emerald-400 text-[11px] flex items-center gap-1 font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Connected
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Streaming Ready
+                </span>
+              )}
+              {testStatus === 'warn' && (
+                <span className="text-amber-400 text-[11px] flex items-center gap-1 font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5" /> No Stream Route
                 </span>
               )}
               {testStatus === 'fail' && (
@@ -140,7 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
             <p className="text-[11px] text-white/50 leading-relaxed">
-              Default is <code className="text-white/70">/api</code>. If hosting your dedicated Node.js backend on Render, paste its URL here (e.g. <code className="text-white/70">https://your-app.onrender.com</code>).
+              Default is <code className="text-white/70">/api</code>. Background playback requires your Node.js (Render) or Cloudflare Worker backend exposing <code className="text-white/70">/api/stream/*</code>.
             </p>
             <div className="flex gap-2">
               <input
@@ -150,6 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => {
                   setApiUrl(e.target.value);
                   setTestStatus('idle');
+                  setTestMessage('');
                 }}
                 className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-red-500 transition-colors font-mono"
               />
@@ -158,19 +232,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={handleSaveApi}
                 className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 text-xs font-semibold text-white transition-all shrink-0"
               >
-                Save & Test
+                Save &amp; Test
               </button>
             </div>
+            {testMessage && (
+              <p
+                className={`text-[11px] leading-snug ${
+                  testStatus === 'ok'
+                    ? 'text-emerald-400/80'
+                    : testStatus === 'warn'
+                    ? 'text-amber-300/90'
+                    : 'text-rose-300/90'
+                }`}
+              >
+                {testMessage}
+              </p>
+            )}
           </div>
 
           {/* Architecture Badge */}
           <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1.5 text-xs text-white/60">
             <div className="flex items-center gap-2 text-white font-medium">
               <Server className="w-4 h-4 text-emerald-400" />
-              <span>Full-Stack Architecture (Render / Vercel)</span>
+              <span>HTML5 Stream Proxy + MediaSession</span>
             </div>
             <p className="text-[11px] text-white/40 leading-relaxed">
-              Powered by InnerTube music search, LRCLIB synchronized lyrics, and browser dual-engine playback.
+              Serves AAC/MP4 byte-range streams via InnerTube with MediaSession lock-screen controls and YouTube embed fallback.
             </p>
           </div>
         </div>

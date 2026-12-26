@@ -1,27 +1,104 @@
-import { Track, LyricsData } from '../types';
+import { Track, LyricsData, StreamInfo } from '../types';
+
+export type AudioQuality = 'auto' | 'high' | 'medium';
+
+const STREAM_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes
+const streamPrefetchCache = new Map<string, { data: StreamInfo; expiresAt: number }>();
+const inFlightPrefetches = new Map<string, Promise<StreamInfo | null>>();
+
+function normalizeApiBase(url: string): string {
+  const trimmed = url.trim().replace(/\/$/, '');
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+}
 
 export function getApiBase(): string {
   if (typeof window !== 'undefined') {
     const custom = localStorage.getItem('ytm_api_base');
     if (custom && custom.trim()) {
-      const trimmed = custom.trim();
-      return trimmed.endsWith('/api') ? trimmed : `${trimmed.replace(/\/$/, '')}/api`;
+      return normalizeApiBase(custom);
     }
   }
   const envApi = (import.meta as any).env?.VITE_API_BASE;
   if (envApi && envApi.trim()) {
-    const trimmed = envApi.trim();
-    return trimmed.endsWith('/api') ? trimmed : `${trimmed.replace(/\/$/, '')}/api`;
+    return normalizeApiBase(envApi);
   }
   return '/api';
 }
 
 export function setCustomApiBase(url: string | null): void {
   if (typeof window === 'undefined') return;
+  clearStreamPrefetchCache();
   if (!url || !url.trim()) {
     localStorage.removeItem('ytm_api_base');
   } else {
     localStorage.setItem('ytm_api_base', url.trim());
+  }
+}
+
+export interface ApiHealthResult {
+  ok: boolean;
+  hasStreaming: boolean;
+  message: string;
+}
+
+export async function checkApiHealth(urlToTest?: string, timeoutMs = 20000): Promise<ApiHealthResult> {
+  const base = urlToTest && urlToTest.trim() ? normalizeApiBase(urlToTest) : getApiBase();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${base}/health`, { signal: controller.signal });
+    if (!res.ok) {
+      return {
+        ok: false,
+        hasStreaming: false,
+        message: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
+      };
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        hasStreaming: false,
+        message: 'API returned HTML instead of JSON. Point to your Node.js or Worker backend.',
+      };
+    }
+
+    const data = await res.json();
+    const endpoints: unknown[] = Array.isArray(data?.endpoints) ? data.endpoints : [];
+    const hasStreaming = endpoints.some(
+      (entry) => typeof entry === 'string' && entry.includes('/stream/')
+    );
+
+    if (!hasStreaming) {
+      return {
+        ok: true,
+        hasStreaming: false,
+        message: 'Connected, but this backend does not expose /api/stream/* for background audio.',
+      };
+    }
+
+    return {
+      ok: true,
+      hasStreaming: true,
+      message: 'Connected with background audio streaming enabled.',
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return {
+        ok: false,
+        hasStreaming: false,
+        message: 'Timed out waiting for backend (Render free tier can take 30-60s to wake).',
+      };
+    }
+    return {
+      ok: false,
+      hasStreaming: false,
+      message: err?.message || 'Backend unreachable.',
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -40,17 +117,92 @@ export async function searchTracks(query: string): Promise<Track[]> {
   return data.results || [];
 }
 
-export async function getTrackStream(id: string): Promise<{
-  streamUrl: string;
-  proxyUrl: string;
-  bitrate: number;
-  mimeType: string;
-  durationSeconds?: number;
-}> {
+export function getAudioProxyUrl(
+  videoId: string,
+  quality: AudioQuality = 'high',
+  refresh = false
+): string {
   const base = getApiBase();
-  const res = await fetch(`${base}/stream/${id}`);
-  if (!res.ok) throw new Error(`Stream lookup failed: ${res.statusText}`);
-  return await res.json();
+  const params = new URLSearchParams({
+    format: 'mp4',
+    quality,
+  });
+  if (refresh) {
+    params.set('refresh', '1');
+  }
+  return `${base}/stream/${encodeURIComponent(videoId)}/audio?${params.toString()}`;
+}
+
+export function clearStreamPrefetchCache(videoId?: string): void {
+  if (!videoId) {
+    streamPrefetchCache.clear();
+    inFlightPrefetches.clear();
+    return;
+  }
+  for (const key of Array.from(streamPrefetchCache.keys())) {
+    if (key.includes(`|${videoId}|`)) streamPrefetchCache.delete(key);
+  }
+  for (const key of Array.from(inFlightPrefetches.keys())) {
+    if (key.includes(`|${videoId}|`)) inFlightPrefetches.delete(key);
+  }
+}
+
+export async function getTrackStream(
+  id: string,
+  quality: AudioQuality = 'high',
+  refresh = false
+): Promise<StreamInfo> {
+  const base = getApiBase();
+  const params = new URLSearchParams({ format: 'mp4', quality });
+  if (refresh) params.set('refresh', '1');
+
+  const res = await fetch(`${base}/stream/${encodeURIComponent(id)}?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error(`Stream lookup failed: HTTP ${res.status} ${res.statusText}`.trim());
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Stream endpoint returned non-JSON response (streaming backend unavailable).');
+  }
+  return (await res.json()) as StreamInfo;
+}
+
+export function prefetchTrackStream(
+  id: string,
+  quality: AudioQuality = 'high'
+): Promise<StreamInfo | null> {
+  if (!id) return Promise.resolve(null);
+  const base = getApiBase();
+  const key = `${base}|${id}|${quality}`;
+  const cached = streamPrefetchCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) {
+    return Promise.resolve(cached.data);
+  }
+
+  const existing = inFlightPrefetches.get(key);
+  if (existing) return existing;
+
+  const req = getTrackStream(id, quality)
+    .then((data) => {
+      streamPrefetchCache.set(key, {
+        data,
+        expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
+      });
+      if (streamPrefetchCache.size > 100) {
+        const now = Date.now();
+        for (const [k, v] of streamPrefetchCache.entries()) {
+          if (now >= v.expiresAt) streamPrefetchCache.delete(k);
+        }
+      }
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inFlightPrefetches.delete(key);
+    });
+
+  inFlightPrefetches.set(key, req);
+  return req;
 }
 
 export async function getTrackMetadata(id: string): Promise<Track> {

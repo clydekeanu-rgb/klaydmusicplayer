@@ -1,8 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
-import { Track, LyricsData, RepeatMode, PlayerSettings } from '../types';
+import { Track, LyricsData, RepeatMode, PlayerSettings, PlaybackEngineMode } from '../types';
 import { PlayerEngine, getPlayerEngine } from '../audio/PlayerEngine';
 import { getTrackMetadata, getTrackLyrics, getRelatedTracks } from '../services/api';
-import { updateMediaSession, updatePlaybackState, updatePositionState, syncAudioSession } from '../audio/mediaSession';
+import {
+  updateMediaSession,
+  updatePlaybackState,
+  updatePositionState,
+  ensurePlaybackAudioSession,
+} from '../audio/mediaSession';
 import {
   addToHistory,
   getSavedSettings,
@@ -12,6 +17,7 @@ import {
 } from '../services/storage';
 
 export function usePlayer() {
+  const [settings, setSettings] = useState<PlayerSettings>(getSavedSettings);
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -26,12 +32,18 @@ export function usePlayer() {
   const [isLyricsLoading, setIsLyricsLoading] = useState(false);
   const [isFav, setIsFav] = useState(false);
 
+  // Playback engine diagnostics
+  const [activeEngine, setActiveEngine] = useState<'html5' | 'youtube'>(
+    settings.playbackEngine === 'youtube' ? 'youtube' : 'html5'
+  );
+  const [engineFallbackReason, setEngineFallbackReason] = useState<string | null>(null);
+  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+
   // UI state
   const [isFullPlayerOpen, setIsFullPlayerOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<PlayerSettings>(getSavedSettings);
 
   const engineRef = useRef<PlayerEngine | null>(null);
   const queueRef = useRef<Track[]>([]);
@@ -39,20 +51,29 @@ export function usePlayer() {
   const repeatModeRef = useRef<RepeatMode>('off');
   const settingsRef = useRef<PlayerSettings>(settings);
   const currentTrackRef = useRef<Track | null>(null);
+  const isPlayingRef = useRef(false);
+  const prefetchedRadioForRef = useRef<string | null>(null);
 
   queueRef.current = queue;
   currentIndexRef.current = currentIndex;
   repeatModeRef.current = repeatMode;
   settingsRef.current = settings;
   currentTrackRef.current = currentTrack;
+  isPlayingRef.current = isPlaying;
 
   // Initialize PlayerEngine
   useEffect(() => {
     const engine = getPlayerEngine({
       onTimeUpdate: (cur, dur) => {
         setCurrentTime(cur);
-        setDuration(dur);
-        updatePositionState(dur, 1, cur);
+        if (dur > 0) setDuration(dur);
+        updatePositionState(dur, 1, cur, false);
+      },
+      onDurationChange: (dur) => {
+        if (dur > 0) {
+          setDuration(dur);
+          updatePositionState(dur, 1, engine.getCurrentTime(), true);
+        }
       },
       onEnded: () => {
         handleTrackEnded();
@@ -63,17 +84,54 @@ export function usePlayer() {
       onPlayStateChange: (playing, buffering) => {
         setIsPlaying(playing);
         setIsBuffering(buffering);
+        if (playing && !buffering) {
+          setNeedsTapToPlay(false);
+        }
         updatePlaybackState(playing ? 'playing' : 'paused');
+        updatePositionState(engine.getDuration(), 1, engine.getCurrentTime(), true);
+      },
+      onEngineModeChange: (mode, reason) => {
+        setActiveEngine(mode);
+        setEngineFallbackReason(mode === 'youtube' ? reason || null : null);
+      },
+      onAutoplayBlocked: (reason) => {
+        setNeedsTapToPlay(true);
+        setEngineFallbackReason((prev) => prev || reason);
+        setIsBuffering(false);
+        setIsPlaying(false);
       },
       onError: (err) => {
         console.error('Player engine error:', err);
         setIsBuffering(false);
+        setEngineFallbackReason(err);
       },
     });
 
     engine.setVolume(settings.volume);
     engine.setCrossfadeDuration(settings.crossfadeDuration);
+    engine.setMode(settings.playbackEngine);
+    engine.setAudioQuality(settings.audioQuality);
     engineRef.current = engine;
+  }, []);
+
+  // Re-sync MediaSession position and iOS audio session when returning from background
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && engineRef.current) {
+        if (isPlayingRef.current) {
+          ensurePlaybackAudioSession();
+        }
+        updatePositionState(
+          engineRef.current.getDuration(),
+          1,
+          engineRef.current.getCurrentTime(),
+          true
+        );
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, []);
 
   // Update MediaSession metadata & handlers
@@ -81,12 +139,22 @@ export function usePlayer() {
     updateMediaSession(currentTrack, {
       onPlay: () => resume(),
       onPause: () => pause(),
+      onStop: () => pause(),
       onPrevious: () => previousTrack(),
       onNext: () => nextTrack(true),
       onSeek: (details) => {
         if (details.seekTime !== undefined) {
           seek(details.seekTime);
         }
+      },
+      onSeekBackward: (offset) => {
+        const cur = engineRef.current?.getCurrentTime() || 0;
+        seek(Math.max(0, cur - offset));
+      },
+      onSeekForward: (offset) => {
+        const cur = engineRef.current?.getCurrentTime() || 0;
+        const dur = engineRef.current?.getDuration() || 0;
+        seek(dur > 0 ? Math.min(dur, cur + offset) : cur + offset);
       },
     });
 
@@ -99,6 +167,49 @@ export function usePlayer() {
       setIsFav(false);
     }
   }, [currentTrack]);
+
+  // Pre-fetch next track stream URL (and upcoming radio tracks when at end of queue)
+  // so locked-screen 'ended' transitions execute synchronously without waiting on InnerTube.
+  useEffect(() => {
+    if (!currentTrack || !engineRef.current) return;
+
+    if (currentIndex + 1 < queue.length) {
+      engineRef.current.prefetchNext(queue[currentIndex + 1].id);
+      return;
+    }
+
+    if (repeatMode === 'all' && queue.length > 0) {
+      engineRef.current.prefetchNext(queue[0].id);
+      return;
+    }
+
+    if (settings.autoQueueRadio && prefetchedRadioForRef.current !== currentTrack.id) {
+      prefetchedRadioForRef.current = currentTrack.id;
+      getRelatedTracks(currentTrack.id)
+        .then((related) => {
+          if (related.length === 0) return;
+          const existingIds = new Set(queueRef.current.map((t) => t.id));
+          const newTracks = related.filter((r) => !existingIds.has(r.id));
+          if (newTracks.length > 0) {
+            setQueue((prev) => {
+              const prevIds = new Set(prev.map((t) => t.id));
+              const additions = newTracks.filter((t) => !prevIds.has(t.id));
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+            engineRef.current?.prefetchNext(newTracks[0].id);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [
+    currentTrack?.id,
+    queue,
+    currentIndex,
+    repeatMode,
+    settings.autoQueueRadio,
+    settings.playbackEngine,
+    settings.audioQuality,
+  ]);
 
   // Load lyrics helper
   const loadLyrics = async (track: Track) => {
@@ -120,26 +231,26 @@ export function usePlayer() {
     }
   };
 
-  // Play a specific track
-  const playTrack = async (
+  // Play a specific track (must stay synchronous before calling engineRef.playTrack to preserve gesture token)
+  const playTrack = (
     track: Track,
     queueIndex?: number,
     enableCrossfade = false
   ) => {
     try {
-      // Synchronously unlock browser AudioContext & audio element on gesture
-      engineRef.current?.unlock();
-      syncAudioSession(true);
-
+      ensurePlaybackAudioSession();
+      setNeedsTapToPlay(false);
+      setEngineFallbackReason(null);
       setIsBuffering(true);
       setCurrentTrack(track);
+      setCurrentTime(0);
+      setDuration(track.durationSeconds || 0);
 
       if (queueIndex !== undefined) {
         setCurrentIndex(queueIndex);
       } else {
-        // If not in queue, add as next or append
         const q = queueRef.current;
-        const existingIdx = q.findIndex(t => t.id === track.id);
+        const existingIdx = q.findIndex((t) => t.id === track.id);
         if (existingIdx !== -1) {
           setCurrentIndex(existingIdx);
         } else {
@@ -149,20 +260,21 @@ export function usePlayer() {
         }
       }
 
-      // Start audio playback directly via Dual-IFrame engine
       if (engineRef.current) {
-        await engineRef.current.playTrack(track.id, enableCrossfade);
+        engineRef.current.playTrack(track.id, enableCrossfade);
       }
 
       // Enrich metadata in the background (non-blocking)
-      getTrackMetadata(track.id).then(meta => {
-        if (meta) {
-          if (meta.durationSeconds && !track.durationSeconds) {
-            track.durationSeconds = meta.durationSeconds;
-            setDuration(meta.durationSeconds);
+      getTrackMetadata(track.id)
+        .then((meta) => {
+          if (meta && meta.durationSeconds && currentTrackRef.current?.id === track.id) {
+            if (!track.durationSeconds) {
+              track.durationSeconds = meta.durationSeconds;
+              setDuration((prev) => (prev > 0 ? prev : meta.durationSeconds!));
+            }
           }
-        }
-      }).catch(() => {});
+        })
+        .catch(() => {});
     } catch (err) {
       console.error('Failed to play track:', err);
       setIsBuffering(false);
@@ -170,11 +282,11 @@ export function usePlayer() {
   };
 
   const togglePlay = () => {
-    if (!engineRef.current || !currentTrack) return;
-    if (isPlaying) {
-      engineRef.current.pause();
+    if (!engineRef.current || !currentTrackRef.current) return;
+    if (isPlayingRef.current) {
+      pause();
     } else {
-      engineRef.current.resume();
+      resume();
     }
   };
 
@@ -183,27 +295,50 @@ export function usePlayer() {
   };
 
   const resume = () => {
+    ensurePlaybackAudioSession();
+    setNeedsTapToPlay(false);
     engineRef.current?.resume();
   };
 
   const seek = (seconds: number) => {
-    engineRef.current?.seek(seconds);
-    setCurrentTime(seconds);
+    const dur = engineRef.current?.getDuration() || duration;
+    const clamped = dur > 0 ? Math.max(0, Math.min(seconds, dur)) : Math.max(0, seconds);
+    engineRef.current?.seek(clamped);
+    setCurrentTime(clamped);
+    updatePositionState(dur, 1, clamped, true);
   };
 
-  const setVolume = (val: number) => {
-    const updated = { ...settings, volume: val };
-    setSettings(updated);
-    saveSettings(updated);
-    engineRef.current?.setVolume(val);
+  const updateSettings = (partial: Partial<PlayerSettings>) => {
+    setSettings((prev) => {
+      const updated: PlayerSettings = { ...prev, ...partial };
+      settingsRef.current = updated;
+      saveSettings(updated);
+
+      if (partial.volume !== undefined) {
+        engineRef.current?.setVolume(updated.volume);
+      }
+      if (partial.crossfadeDuration !== undefined) {
+        engineRef.current?.setCrossfadeDuration(updated.crossfadeDuration);
+      }
+      if (partial.playbackEngine !== undefined) {
+        engineRef.current?.setMode(updated.playbackEngine);
+        setActiveEngine(updated.playbackEngine === 'youtube' ? 'youtube' : 'html5');
+        setEngineFallbackReason(null);
+        setNeedsTapToPlay(false);
+      }
+      if (partial.audioQuality !== undefined) {
+        engineRef.current?.setAudioQuality(updated.audioQuality);
+      }
+      return updated;
+    });
   };
 
-  const setCrossfadeDuration = (seconds: number) => {
-    const updated = { ...settings, crossfadeDuration: seconds };
-    setSettings(updated);
-    saveSettings(updated);
-    engineRef.current?.setCrossfadeDuration(seconds);
-  };
+  const setVolume = (val: number) => updateSettings({ volume: val });
+  const setCrossfadeDuration = (seconds: number) => updateSettings({ crossfadeDuration: seconds });
+  const setPlaybackEngine = (mode: PlaybackEngineMode) => updateSettings({ playbackEngine: mode });
+  const setAutoQueueRadio = (enabled: boolean) => updateSettings({ autoQueueRadio: enabled });
+  const setAudioQuality = (quality: PlayerSettings['audioQuality']) =>
+    updateSettings({ audioQuality: quality });
 
   // Next track
   const nextTrack = (manual = false, enableCrossfade = false) => {
@@ -212,7 +347,6 @@ export function usePlayer() {
     const rep = repeatModeRef.current;
 
     if (rep === 'one' && !manual) {
-      // Repeat current track
       if (currentTrackRef.current) {
         seek(0);
         resume();
@@ -225,26 +359,24 @@ export function usePlayer() {
       playTrack(q[nextIdx], nextIdx, enableCrossfade);
     } else if (rep === 'all' && q.length > 0) {
       playTrack(q[0], 0, enableCrossfade);
-    } else {
-      // Near end of queue: if autoQueueRadio is enabled, fetch related tracks
-      if (settingsRef.current.autoQueueRadio && currentTrackRef.current) {
-        getRelatedTracks(currentTrackRef.current.id).then(related => {
-          if (related.length > 0) {
-            const newTracks = related.filter(r => !q.some(existing => existing.id === r.id));
-            if (newTracks.length > 0) {
-              const updatedQueue = [...q, ...newTracks];
-              setQueue(updatedQueue);
-              playTrack(newTracks[0], q.length, enableCrossfade);
-            }
+    } else if (settingsRef.current.autoQueueRadio && currentTrackRef.current) {
+      getRelatedTracks(currentTrackRef.current.id).then((related) => {
+        if (related.length > 0) {
+          const newTracks = related.filter((r) => !q.some((existing) => existing.id === r.id));
+          if (newTracks.length > 0) {
+            const updatedQueue = [...q, ...newTracks];
+            setQueue(updatedQueue);
+            playTrack(newTracks[0], q.length, enableCrossfade);
           }
-        });
-      }
+        }
+      });
     }
   };
 
-  // Previous track
+  // Previous track (reads live engine time to avoid stale React state inside MediaSession callbacks)
   const previousTrack = () => {
-    if (currentTime > 3) {
+    const liveTime = engineRef.current?.getCurrentTime() || 0;
+    if (liveTime > 3) {
       seek(0);
       return;
     }
@@ -263,7 +395,6 @@ export function usePlayer() {
   };
 
   const handleTrackNearEnd = () => {
-    // If crossfade is enabled, trigger crossfade transition
     if (settingsRef.current.crossfadeDuration > 0) {
       const q = queueRef.current;
       const curIdx = currentIndexRef.current;
@@ -276,12 +407,10 @@ export function usePlayer() {
   // Shuffle toggle (Fisher-Yates)
   const toggleShuffle = () => {
     if (!isShuffle) {
-      // Turn shuffle on: preserve original queue
       setOriginalQueue([...queue]);
       const current = currentTrackRef.current;
-      const remaining = queue.filter(t => t.id !== current?.id);
+      const remaining = queue.filter((t) => t.id !== current?.id);
 
-      // Fisher-Yates shuffle
       for (let i = remaining.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
@@ -292,10 +421,9 @@ export function usePlayer() {
       setCurrentIndex(0);
       setIsShuffle(true);
     } else {
-      // Turn shuffle off: restore original queue
       const current = currentTrackRef.current;
       const restored = [...originalQueue];
-      const newIdx = current ? restored.findIndex(t => t.id === current.id) : 0;
+      const newIdx = current ? restored.findIndex((t) => t.id === current.id) : 0;
       setQueue(restored);
       setCurrentIndex(newIdx !== -1 ? newIdx : 0);
       setIsShuffle(false);
@@ -312,7 +440,7 @@ export function usePlayer() {
   // Queue actions
   const addToQueue = (tracks: Track | Track[]) => {
     const toAdd = Array.isArray(tracks) ? tracks : [tracks];
-    setQueue(prev => [...prev, ...toAdd]);
+    setQueue((prev) => [...prev, ...toAdd]);
     if (!currentTrack && toAdd.length > 0) {
       playTrack(toAdd[0], 0);
     }
@@ -364,6 +492,9 @@ export function usePlayer() {
     isLyricsLoading,
     isFav,
     settings,
+    activeEngine,
+    engineFallbackReason,
+    needsTapToPlay,
 
     // UI state toggles
     isFullPlayerOpen,
@@ -381,8 +512,12 @@ export function usePlayer() {
     pause,
     resume,
     seek,
+    updateSettings,
     setVolume,
     setCrossfadeDuration,
+    setPlaybackEngine,
+    setAudioQuality,
+    setAutoQueueRadio,
     nextTrack: () => nextTrack(true, false),
     previousTrack,
     toggleShuffle,
