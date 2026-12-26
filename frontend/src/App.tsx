@@ -226,10 +226,10 @@ export function App() {
                   <div className="py-12 px-4 text-center space-y-3 bg-red-500/10 border border-red-500/20 rounded-2xl">
                     <p className="text-xs text-rose-300">{searchError}</p>
                     <button
-                      onClick={() => player.setIsSettingsOpen(true)}
-                      className="px-3 py-1.5 rounded-xl bg-red-500/20 text-xs font-semibold text-white border border-red-500/30"
+                      onClick={() => handleSearch(searchQuery || 'Top Hits 2026')}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-all"
                     >
-                      Configure Backend URL
+                      Retry Search
                     </button>
                   </div>
                 ) : (
@@ -314,12 +314,6 @@ export function App() {
                       className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white transition-all"
                     >
                       Retry Search
-                    </button>
-                    <button
-                      onClick={() => player.setIsSettingsOpen(true)}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-red-500/20 hover:bg-red-500/30 text-rose-300 border border-red-500/30 transition-all"
-                    >
-                      Configure Backend URL
                     </button>
                   </div>
                 </div>
@@ -539,9 +533,8 @@ export function App() {
           isFav={player.isFav}
           lyrics={player.lyrics}
           isLyricsLoading={player.isLyricsLoading}
-          activeEngine={player.activeEngine}
           activeStreamSource={player.activeStreamSource}
-          engineFallbackReason={player.engineFallbackReason}
+          playbackError={player.playbackError}
           needsTapToPlay={player.needsTapToPlay}
           onClose={() => player.setIsFullPlayerOpen(false)}
           onTogglePlay={player.togglePlay}

@@ -120,7 +120,6 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   audioQuality: 'high',
   volume: 0.85,
   autoQueueRadio: true,
-  playbackEngine: 'auto',
   enableFallbackMirror: true,
   preferFallbackMirror: false,
 };
@@ -132,8 +131,6 @@ export function getSavedSettings(): PlayerSettings {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
           crossfadeDuration:
             typeof parsed.crossfadeDuration === 'number' && Number.isFinite(parsed.crossfadeDuration)
               ? Math.max(0, Math.min(12, parsed.crossfadeDuration))
@@ -145,9 +142,6 @@ export function getSavedSettings(): PlayerSettings {
           audioQuality: ['auto', 'high', 'medium'].includes(parsed.audioQuality)
             ? parsed.audioQuality
             : DEFAULT_SETTINGS.audioQuality,
-          playbackEngine: ['auto', 'html5', 'youtube'].includes(parsed.playbackEngine)
-            ? parsed.playbackEngine
-            : DEFAULT_SETTINGS.playbackEngine,
           autoQueueRadio:
             typeof parsed.autoQueueRadio === 'boolean'
               ? parsed.autoQueueRadio

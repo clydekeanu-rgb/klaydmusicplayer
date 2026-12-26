@@ -17,7 +17,7 @@ export interface Html5AudioEvents {
   onEnded: () => void;
   onTrackNearEnd: () => void;
   onPlayStateChange: (isPlaying: boolean, isBuffering: boolean) => void;
-  onFallbackRequired: (videoId: string, reason: string) => void;
+  onError: (videoId: string, reason: string) => void;
   onAutoplayBlocked: (videoId: string, reason: string) => void;
   onDurationChange: (duration: number) => void;
 }
@@ -221,11 +221,11 @@ export class Html5AudioEngine {
       const loadId = this.activeLoadId;
       const videoId = this.activeVideoId;
       if (!videoId || !el.getAttribute('src')) return;
-      this.retryOrFallback(loadId, videoId, el);
+      this.retryOrFail(loadId, videoId, el);
     });
   }
 
-  private retryOrFallback(loadId: number, videoId: string, el: HTMLAudioElement): void {
+  private retryOrFail(loadId: number, videoId: string, el: HTMLAudioElement): void {
     // Generation guard: ignore late errors from previously skipped tracks
     if (!this.isActive || loadId !== this.activeLoadId || videoId !== this.activeVideoId) {
       return;
@@ -242,7 +242,7 @@ export class Html5AudioEngine {
     }
 
     const reason = describeMediaError(el);
-    this.events.onFallbackRequired(videoId, reason);
+    this.events.onError(videoId, reason);
   }
 
   private attemptPlay(el: HTMLAudioElement, loadId: number, videoId: string): void {
@@ -255,7 +255,7 @@ export class Html5AudioEngine {
         this.events.onPlayStateChange(false, false);
         this.events.onAutoplayBlocked(videoId, 'Tap play to start background audio.');
       } else {
-        this.retryOrFallback(loadId, videoId, el);
+        this.retryOrFail(loadId, videoId, el);
       }
       return;
     }
@@ -274,7 +274,7 @@ export class Html5AudioEngine {
         }
         // Avoid double-invoking retry when the element's 'error' event handles it
         if (!el.error) {
-          this.retryOrFallback(loadId, videoId, el);
+          this.retryOrFail(loadId, videoId, el);
         }
       });
     }
@@ -289,7 +289,7 @@ export class Html5AudioEngine {
     options: { enableCrossfade?: boolean; quality?: AudioQuality; hints?: Html5TrackHints } = {}
   ): void {
     if (!this.audioA || !this.audioB) {
-      this.events.onFallbackRequired(videoId, 'HTML5 Audio is unavailable in this browser.');
+      this.events.onError(videoId, 'HTML5 Audio is unavailable in this browser.');
       return;
     }
 

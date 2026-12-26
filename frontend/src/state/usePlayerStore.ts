@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Track, LyricsData, RepeatMode, PlayerSettings, PlaybackEngineMode } from '../types';
+import { Track, LyricsData, RepeatMode, PlayerSettings } from '../types';
 import { PlayerEngine, getPlayerEngine } from '../audio/PlayerEngine';
 import { getTrackMetadata, getTrackLyrics, getRelatedTracks, prefetchTrackStream } from '../services/api';
 import {
@@ -32,12 +32,9 @@ export function usePlayer() {
   const [isLyricsLoading, setIsLyricsLoading] = useState(false);
   const [isFav, setIsFav] = useState(false);
 
-  // Playback engine diagnostics
-  const [activeEngine, setActiveEngine] = useState<'html5' | 'youtube'>(
-    settings.playbackEngine === 'youtube' ? 'youtube' : 'html5'
-  );
+  // Playback diagnostics
   const [activeStreamSource, setActiveStreamSource] = useState<'youtube' | 'jiosaavn' | null>(null);
-  const [engineFallbackReason, setEngineFallbackReason] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
 
   // UI state
@@ -91,29 +88,21 @@ export function usePlayer() {
         updatePlaybackState(playing ? 'playing' : 'paused');
         updatePositionState(engine.getDuration(), 1, engine.getCurrentTime(), true);
       },
-      onEngineModeChange: (mode, reason) => {
-        setActiveEngine(mode);
-        setEngineFallbackReason(mode === 'youtube' ? reason || null : null);
-        if (mode === 'youtube') {
-          setActiveStreamSource(null);
-        }
-      },
       onAutoplayBlocked: (reason) => {
         setNeedsTapToPlay(true);
-        setEngineFallbackReason((prev) => prev || reason);
+        setPlaybackError((prev) => prev || reason);
         setIsBuffering(false);
         setIsPlaying(false);
       },
       onError: (err) => {
         console.error('Player engine error:', err);
         setIsBuffering(false);
-        setEngineFallbackReason(err);
+        setPlaybackError(err);
       },
     });
 
     engine.setVolume(settings.volume);
     engine.setCrossfadeDuration(settings.crossfadeDuration);
-    engine.setMode(settings.playbackEngine);
     engine.setAudioQuality(settings.audioQuality);
     engine.setFallbackMirrorOptions(settings.enableFallbackMirror, settings.preferFallbackMirror);
     engineRef.current = engine;
@@ -227,7 +216,6 @@ export function usePlayer() {
     currentIndex,
     repeatMode,
     settings.autoQueueRadio,
-    settings.playbackEngine,
     settings.audioQuality,
     settings.enableFallbackMirror,
     settings.preferFallbackMirror,
@@ -262,7 +250,7 @@ export function usePlayer() {
     try {
       ensurePlaybackAudioSession();
       setNeedsTapToPlay(false);
-      setEngineFallbackReason(null);
+      setPlaybackError(null);
       setActiveStreamSource(null);
       setIsBuffering(true);
       setCurrentTrack(track);
@@ -294,20 +282,18 @@ export function usePlayer() {
       }
 
       // Resolve source label non-blockingly for FullPlayer badge
-      if (settingsRef.current.playbackEngine !== 'youtube') {
-        prefetchTrackStream(track.id, {
-          quality: settingsRef.current.audioQuality,
-          ...hints,
-          enableFallbackMirror: settingsRef.current.enableFallbackMirror,
-          preferFallbackMirror: settingsRef.current.preferFallbackMirror,
+      prefetchTrackStream(track.id, {
+        quality: settingsRef.current.audioQuality,
+        ...hints,
+        enableFallbackMirror: settingsRef.current.enableFallbackMirror,
+        preferFallbackMirror: settingsRef.current.preferFallbackMirror,
+      })
+        .then((info) => {
+          if (info?.source && currentTrackRef.current?.id === track.id) {
+            setActiveStreamSource(info.source);
+          }
         })
-          .then((info) => {
-            if (info?.source && currentTrackRef.current?.id === track.id) {
-              setActiveStreamSource(info.source);
-            }
-          })
-          .catch(() => {});
-      }
+        .catch(() => {});
 
       // Enrich metadata in the background (non-blocking)
       getTrackMetadata(track.id)
@@ -342,6 +328,7 @@ export function usePlayer() {
   const resume = () => {
     ensurePlaybackAudioSession();
     setNeedsTapToPlay(false);
+    setPlaybackError(null);
     engineRef.current?.resume();
   };
 
@@ -365,15 +352,6 @@ export function usePlayer() {
       if (partial.crossfadeDuration !== undefined) {
         engineRef.current?.setCrossfadeDuration(updated.crossfadeDuration);
       }
-      if (partial.playbackEngine !== undefined) {
-        engineRef.current?.setMode(updated.playbackEngine);
-        setActiveEngine(updated.playbackEngine === 'youtube' ? 'youtube' : 'html5');
-        setEngineFallbackReason(null);
-        setNeedsTapToPlay(false);
-        if (updated.playbackEngine === 'youtube') {
-          setActiveStreamSource(null);
-        }
-      }
       if (partial.audioQuality !== undefined) {
         engineRef.current?.setAudioQuality(updated.audioQuality);
       }
@@ -392,7 +370,6 @@ export function usePlayer() {
 
   const setVolume = (val: number) => updateSettings({ volume: val });
   const setCrossfadeDuration = (seconds: number) => updateSettings({ crossfadeDuration: seconds });
-  const setPlaybackEngine = (mode: PlaybackEngineMode) => updateSettings({ playbackEngine: mode });
   const setAutoQueueRadio = (enabled: boolean) => updateSettings({ autoQueueRadio: enabled });
   const setAudioQuality = (quality: PlayerSettings['audioQuality']) =>
     updateSettings({ audioQuality: quality });
@@ -549,9 +526,8 @@ export function usePlayer() {
     isLyricsLoading,
     isFav,
     settings,
-    activeEngine,
     activeStreamSource,
-    engineFallbackReason,
+    playbackError,
     needsTapToPlay,
 
     // UI state toggles
@@ -573,7 +549,6 @@ export function usePlayer() {
     updateSettings,
     setVolume,
     setCrossfadeDuration,
-    setPlaybackEngine,
     setAudioQuality,
     setAutoQueueRadio,
     nextTrack: () => nextTrack(true, false),

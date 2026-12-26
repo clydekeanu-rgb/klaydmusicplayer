@@ -29,9 +29,8 @@ interface FullPlayerProps {
   isFav: boolean;
   lyrics: LyricsData | null;
   isLyricsLoading: boolean;
-  activeEngine?: 'html5' | 'youtube';
   activeStreamSource?: 'youtube' | 'jiosaavn' | null;
-  engineFallbackReason?: string | null;
+  playbackError?: string | null;
   needsTapToPlay?: boolean;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -62,9 +61,8 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   isFav,
   lyrics,
   isLyricsLoading,
-  activeEngine = 'html5',
   activeStreamSource = null,
-  engineFallbackReason = null,
+  playbackError = null,
   needsTapToPlay = false,
   onClose,
   onTogglePlay,
@@ -183,21 +181,11 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
           <p className="text-sm sm:text-base text-white/55 font-medium line-clamp-1">
             {currentTrack.artist}
           </p>
-          {activeEngine === 'youtube' ? (
-            <div className="flex justify-center pt-0.5">
-              <span
-                title={engineFallbackReason || 'Using embedded YouTube playback'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25"
-              >
-                <AlertTriangle className="w-3 h-3 shrink-0" />
-                Embed fallback &mdash; lock screen may pause
-              </span>
-            </div>
-          ) : engineFallbackReason ? (
+          {playbackError ? (
             <div className="flex justify-center pt-0.5">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-rose-300 border border-red-500/25 max-w-full truncate">
                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                <span className="truncate">{engineFallbackReason}</span>
+                <span className="truncate">{playbackError}</span>
               </span>
             </div>
           ) : (
@@ -219,9 +207,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 active:scale-95 transition-all"
               >
                 <Play className="w-3 h-3 fill-current" />
-                {activeEngine === 'youtube'
-                  ? 'Tap to resume in embed mode'
-                  : 'Tap to start background audio'}
+                Tap to start background audio
               </button>
             </div>
           )}

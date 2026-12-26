@@ -16,15 +16,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://www.youtube.com/iframe_api"></script>
   </head>
   <body class="bg-[#08080c] text-white selection:bg-red-500 selection:text-white overflow-hidden select-none font-sans antialiased">
     <div id="root"></div>
-    <!-- Permanent off-screen slots for Dual-IFrame player engine -->
-    <div id="yt-engine-container" style="position: fixed; bottom: 0; right: 0; width: 200px; height: 200px; opacity: 0.001; pointer-events: none; z-index: 1; overflow: hidden;">
-      <div id="yt-player-slot-a"></div>
-      <div id="yt-player-slot-b"></div>
-    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -29,8 +29,6 @@ export interface LyricsData {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type PlaybackEngineMode = 'auto' | 'html5' | 'youtube';
-
 export interface StreamInfo {
   id: string;
   streamUrl?: string;
@@ -51,7 +49,6 @@ export interface PlayerSettings {
   audioQuality: 'auto' | 'high' | 'medium';
   volume: number; // 0 to 1
   autoQueueRadio: boolean;
-  playbackEngine: PlaybackEngineMode;
   enableFallbackMirror: boolean;
   preferFallbackMirror: boolean;
 }
