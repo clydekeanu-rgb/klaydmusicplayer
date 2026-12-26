@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Track, LyricsData, RepeatMode, PlayerSettings, PlaybackEngineMode } from '../types';
 import { PlayerEngine, getPlayerEngine } from '../audio/PlayerEngine';
-import { getTrackMetadata, getTrackLyrics, getRelatedTracks } from '../services/api';
+import { getTrackMetadata, getTrackLyrics, getRelatedTracks, prefetchTrackStream } from '../services/api';
 import {
   updateMediaSession,
   updatePlaybackState,
@@ -36,6 +36,7 @@ export function usePlayer() {
   const [activeEngine, setActiveEngine] = useState<'html5' | 'youtube'>(
     settings.playbackEngine === 'youtube' ? 'youtube' : 'html5'
   );
+  const [activeStreamSource, setActiveStreamSource] = useState<'youtube' | 'jiosaavn' | null>(null);
   const [engineFallbackReason, setEngineFallbackReason] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
 
@@ -93,6 +94,9 @@ export function usePlayer() {
       onEngineModeChange: (mode, reason) => {
         setActiveEngine(mode);
         setEngineFallbackReason(mode === 'youtube' ? reason || null : null);
+        if (mode === 'youtube') {
+          setActiveStreamSource(null);
+        }
       },
       onAutoplayBlocked: (reason) => {
         setNeedsTapToPlay(true);
@@ -111,6 +115,7 @@ export function usePlayer() {
     engine.setCrossfadeDuration(settings.crossfadeDuration);
     engine.setMode(settings.playbackEngine);
     engine.setAudioQuality(settings.audioQuality);
+    engine.setFallbackMirrorOptions(settings.enableFallbackMirror, settings.preferFallbackMirror);
     engineRef.current = engine;
   }, []);
 
@@ -174,12 +179,22 @@ export function usePlayer() {
     if (!currentTrack || !engineRef.current) return;
 
     if (currentIndex + 1 < queue.length) {
-      engineRef.current.prefetchNext(queue[currentIndex + 1].id);
+      const next = queue[currentIndex + 1];
+      engineRef.current.prefetchNext(next.id, {
+        title: next.title,
+        artist: next.artist,
+        durationSeconds: next.durationSeconds,
+      });
       return;
     }
 
     if (repeatMode === 'all' && queue.length > 0) {
-      engineRef.current.prefetchNext(queue[0].id);
+      const first = queue[0];
+      engineRef.current.prefetchNext(first.id, {
+        title: first.title,
+        artist: first.artist,
+        durationSeconds: first.durationSeconds,
+      });
       return;
     }
 
@@ -196,7 +211,12 @@ export function usePlayer() {
               const additions = newTracks.filter((t) => !prevIds.has(t.id));
               return additions.length > 0 ? [...prev, ...additions] : prev;
             });
-            engineRef.current?.prefetchNext(newTracks[0].id);
+            const next = newTracks[0];
+            engineRef.current?.prefetchNext(next.id, {
+              title: next.title,
+              artist: next.artist,
+              durationSeconds: next.durationSeconds,
+            });
           }
         })
         .catch(() => {});
@@ -209,6 +229,8 @@ export function usePlayer() {
     settings.autoQueueRadio,
     settings.playbackEngine,
     settings.audioQuality,
+    settings.enableFallbackMirror,
+    settings.preferFallbackMirror,
   ]);
 
   // Load lyrics helper
@@ -241,6 +263,7 @@ export function usePlayer() {
       ensurePlaybackAudioSession();
       setNeedsTapToPlay(false);
       setEngineFallbackReason(null);
+      setActiveStreamSource(null);
       setIsBuffering(true);
       setCurrentTrack(track);
       setCurrentTime(0);
@@ -260,8 +283,30 @@ export function usePlayer() {
         }
       }
 
+      const hints = {
+        title: track.title,
+        artist: track.artist,
+        durationSeconds: track.durationSeconds,
+      };
+
       if (engineRef.current) {
-        engineRef.current.playTrack(track.id, enableCrossfade);
+        engineRef.current.playTrack(track.id, enableCrossfade, hints);
+      }
+
+      // Resolve source label non-blockingly for FullPlayer badge
+      if (settingsRef.current.playbackEngine !== 'youtube') {
+        prefetchTrackStream(track.id, {
+          quality: settingsRef.current.audioQuality,
+          ...hints,
+          enableFallbackMirror: settingsRef.current.enableFallbackMirror,
+          preferFallbackMirror: settingsRef.current.preferFallbackMirror,
+        })
+          .then((info) => {
+            if (info?.source && currentTrackRef.current?.id === track.id) {
+              setActiveStreamSource(info.source);
+            }
+          })
+          .catch(() => {});
       }
 
       // Enrich metadata in the background (non-blocking)
@@ -325,9 +370,21 @@ export function usePlayer() {
         setActiveEngine(updated.playbackEngine === 'youtube' ? 'youtube' : 'html5');
         setEngineFallbackReason(null);
         setNeedsTapToPlay(false);
+        if (updated.playbackEngine === 'youtube') {
+          setActiveStreamSource(null);
+        }
       }
       if (partial.audioQuality !== undefined) {
         engineRef.current?.setAudioQuality(updated.audioQuality);
+      }
+      if (
+        partial.enableFallbackMirror !== undefined ||
+        partial.preferFallbackMirror !== undefined
+      ) {
+        engineRef.current?.setFallbackMirrorOptions(
+          updated.enableFallbackMirror,
+          updated.preferFallbackMirror
+        );
       }
       return updated;
     });
@@ -493,6 +550,7 @@ export function usePlayer() {
     isFav,
     settings,
     activeEngine,
+    activeStreamSource,
     engineFallbackReason,
     needsTapToPlay,
 

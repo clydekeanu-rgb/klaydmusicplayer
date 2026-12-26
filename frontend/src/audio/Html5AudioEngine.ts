@@ -1,5 +1,16 @@
-import { AudioQuality, getAudioProxyUrl, clearStreamPrefetchCache } from '../services/api';
+import {
+  AudioQuality,
+  StreamRequestOptions,
+  getAudioProxyUrl,
+  clearStreamPrefetchCache,
+} from '../services/api';
 import { ensurePlaybackAudioSession } from './mediaSession';
+
+export interface Html5TrackHints {
+  title?: string;
+  artist?: string;
+  durationSeconds?: number;
+}
 
 export interface Html5AudioEvents {
   onTimeUpdate: (currentTime: number, duration: number) => void;
@@ -56,6 +67,9 @@ export class Html5AudioEngine {
   private currentVolume = 0.85;
   private crossfadeDuration = 4;
   private audioQuality: AudioQuality = 'high';
+  private enableFallbackMirror = true;
+  private preferFallbackMirror = false;
+  private activeHints: Html5TrackHints = {};
   private isFading = false;
   private isNearEndDispatched = false;
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
@@ -97,6 +111,23 @@ export class Html5AudioEngine {
 
   public setAudioQuality(quality: AudioQuality): void {
     this.audioQuality = quality;
+  }
+
+  public setFallbackMirrorOptions(enableFallbackMirror: boolean, preferFallbackMirror: boolean): void {
+    this.enableFallbackMirror = enableFallbackMirror;
+    this.preferFallbackMirror = preferFallbackMirror;
+  }
+
+  private buildStreamOptions(refresh: boolean): StreamRequestOptions {
+    return {
+      quality: this.audioQuality,
+      refresh,
+      title: this.activeHints.title,
+      artist: this.activeHints.artist,
+      durationSeconds: this.activeHints.durationSeconds,
+      enableFallbackMirror: this.enableFallbackMirror,
+      preferFallbackMirror: this.preferFallbackMirror,
+    };
   }
 
   private applyVolume(el: HTMLAudioElement, vol: number): void {
@@ -203,7 +234,7 @@ export class Html5AudioEngine {
     if (this.retriedLoadId !== loadId) {
       this.retriedLoadId = loadId;
       clearStreamPrefetchCache(videoId);
-      const refreshUrl = getAudioProxyUrl(videoId, this.audioQuality, true);
+      const refreshUrl = getAudioProxyUrl(videoId, this.buildStreamOptions(true));
       el.src = refreshUrl;
       el.load();
       this.attemptPlay(el, loadId, videoId);
@@ -255,7 +286,7 @@ export class Html5AudioEngine {
 
   public playTrack(
     videoId: string,
-    options: { enableCrossfade?: boolean; quality?: AudioQuality } = {}
+    options: { enableCrossfade?: boolean; quality?: AudioQuality; hints?: Html5TrackHints } = {}
   ): void {
     if (!this.audioA || !this.audioB) {
       this.events.onFallbackRequired(videoId, 'HTML5 Audio is unavailable in this browser.');
@@ -265,6 +296,7 @@ export class Html5AudioEngine {
     if (options.quality) {
       this.audioQuality = options.quality;
     }
+    this.activeHints = options.hints || {};
 
     ensurePlaybackAudioSession();
     this.clearFadeTimer();
@@ -287,7 +319,7 @@ export class Html5AudioEngine {
       isOldPlaying &&
       (otherChannel === 'A' || this.hasPlayedB);
 
-    const streamUrl = getAudioProxyUrl(videoId, this.audioQuality, false);
+    const streamUrl = getAudioProxyUrl(videoId, this.buildStreamOptions(false));
 
     if (canCrossfade) {
       this.isFading = true;

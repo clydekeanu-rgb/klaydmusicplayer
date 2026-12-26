@@ -41,6 +41,8 @@ export class PlayerEngine {
   private mode: PlaybackEngineMode = 'auto';
   private activeEngine: 'html5' | 'youtube' = 'html5';
   private audioQuality: AudioQuality = 'high';
+  private enableFallbackMirror = true;
+  private preferFallbackMirror = false;
   private currentVideoId: string | null = null;
   private playSeq = 0;
 
@@ -122,13 +124,29 @@ export class PlayerEngine {
     this.html5.setAudioQuality(quality);
   }
 
+  public setFallbackMirrorOptions(enableFallbackMirror: boolean, preferFallbackMirror: boolean): void {
+    this.enableFallbackMirror = enableFallbackMirror;
+    this.preferFallbackMirror = preferFallbackMirror;
+    this.html5.setFallbackMirrorOptions(enableFallbackMirror, preferFallbackMirror);
+  }
+
   public getActiveEngine(): 'html5' | 'youtube' {
     return this.activeEngine;
   }
 
-  public prefetchNext(videoId: string): void {
+  public prefetchNext(
+    videoId: string,
+    hints?: { title?: string; artist?: string; durationSeconds?: number }
+  ): void {
     if (!videoId || this.mode === 'youtube') return;
-    prefetchTrackStream(videoId, this.audioQuality);
+    prefetchTrackStream(videoId, {
+      quality: this.audioQuality,
+      title: hints?.title,
+      artist: hints?.artist,
+      durationSeconds: hints?.durationSeconds,
+      enableFallbackMirror: this.enableFallbackMirror,
+      preferFallbackMirror: this.preferFallbackMirror,
+    });
   }
 
   private setActiveEngine(next: 'html5' | 'youtube', reason?: string): void {
@@ -379,7 +397,11 @@ export class PlayerEngine {
     } catch {}
   }
 
-  public async playTrack(videoId: string, enableCrossfade = false): Promise<void> {
+  public async playTrack(
+    videoId: string,
+    enableCrossfade = false,
+    hints?: { title?: string; artist?: string; durationSeconds?: number }
+  ): Promise<void> {
     this.currentVideoId = videoId;
     this.playSeq++;
     this.clearAutoplayWatchdog();
@@ -394,7 +416,7 @@ export class PlayerEngine {
     // 'auto' or 'html5': start native HTML5 <audio> synchronously inside user gesture
     this.stopYouTube();
     this.setActiveEngine('html5');
-    this.html5.playTrack(videoId, { enableCrossfade, quality: this.audioQuality });
+    this.html5.playTrack(videoId, { enableCrossfade, quality: this.audioQuality, hints });
   }
 
   private playYouTubeTrack(videoId: string, enableCrossfade = false): void {

@@ -1,4 +1,5 @@
 import {
+  getYtMusic,
   getYtVisionOs,
   getYtIos,
   getYtAndroidVr,
@@ -7,11 +8,13 @@ import {
   getClientUserAgent,
 } from '../yt';
 import { getCached, setCached, deleteCached } from './cache';
-import { WorkerEnv } from '../types';
+import { resolveJioSaavnStream, SaavnStreamMatch, TrackMatchTarget } from './jiosaavn';
+import { TrackItem, WorkerEnv } from '../types';
 
 export type AudioFormatPref = 'mp4' | 'webm' | 'auto';
 export type AudioQualityPref = 'auto' | 'high' | 'medium';
-export type StreamClientType = 'VISIONOS' | 'IOS' | 'ANDROID_VR' | 'ANDROID' | 'TV';
+export type StreamClientType = 'VISIONOS' | 'IOS' | 'ANDROID_VR' | 'ANDROID' | 'TV' | 'JIOSAAVN';
+export type StreamSourceMode = 'auto' | 'youtube' | 'fallback-first';
 
 export interface AudioFormatLike {
   has_audio?: boolean;
@@ -38,6 +41,9 @@ export interface ResolvedAudioStream {
   contentLength?: number;
   userAgent: string;
   clientType: StreamClientType;
+  source: 'youtube' | 'jiosaavn';
+  matchedTitle?: string;
+  matchedArtist?: string;
 }
 
 export interface ClientResolveResult {
@@ -52,12 +58,12 @@ export interface ClientResolveResult {
 }
 
 export interface StreamClientCandidate {
-  clientType: StreamClientType;
+  clientType: Exclude<StreamClientType, 'JIOSAAVN'>;
   resolve: (videoId: string) => Promise<ClientResolveResult>;
 }
 
 export interface ClientDiagnostic {
-  clientType: StreamClientType;
+  clientType: Exclude<StreamClientType, 'JIOSAAVN'>;
   error?: string;
   playabilityStatus?: string;
   playabilityReason?: string;
@@ -73,6 +79,8 @@ const DEFAULT_TTL_SECONDS = 300;
 const MIN_TTL_SECONDS = 60;
 const MAX_TTL_SECONDS = 1800;
 const EXPIRE_SAFETY_MARGIN_SECONDS = 300;
+const UNPLAYABLE_TTL_SECONDS = 600; // 10 min negative cache (mirrors BitChord)
+const SAAVN_TTL_SECONDS = 1800; // 30 min cache for decrypted CDN URLs
 
 export function normalizeFormatPref(raw?: string | null): AudioFormatPref {
   const val = (raw || '').toLowerCase();
@@ -86,6 +94,32 @@ export function normalizeQualityPref(raw?: string | null): AudioQualityPref {
   if (val === 'medium') return 'medium';
   if (val === 'auto') return 'auto';
   return 'high';
+}
+
+export function normalizeSourceMode(
+  fallbackParam?: string | null,
+  preferParam?: string | null
+): StreamSourceMode {
+  if (fallbackParam === '0' || fallbackParam === 'false') return 'youtube';
+  if ((preferParam || '').toLowerCase() === 'fallback') return 'fallback-first';
+  return 'auto';
+}
+
+/**
+ * Largest single byte range googlevideo reliably serves without pacing down to ~15-32 KB/s.
+ * Mirrors BitChord's PlayerClient.rangeBytesFor(url) in PlayerClient.kt.
+ */
+export function getUpstreamChunkBytes(streamUrl: string): number {
+  try {
+    const parsed = new URL(streamUrl);
+    if (!parsed.hostname.endsWith('googlevideo.com')) return 0;
+    const client = (parsed.searchParams.get('c') || '').toUpperCase();
+    return client === 'ANDROID_VR' || client.startsWith('TVHTML5_SIMPLY')
+      ? 512 * 1024
+      : 1024 * 1024;
+  } catch {
+    return 0;
+  }
 }
 
 export function resolveRequestOrigin(request: Request): string {
@@ -169,7 +203,7 @@ export function pickBestAudioFormat(
 }
 
 function buildClientDiagnostic(
-  clientType: StreamClientType,
+  clientType: Exclude<StreamClientType, 'JIOSAAVN'>,
   info: ClientResolveResult
 ): ClientDiagnostic {
   const adaptive = info.formats || [];
@@ -197,12 +231,30 @@ function formatDiagnosticSummary(diagnostics: ClientDiagnostic[]): string {
     .join('; ');
 }
 
+function isHardUnplayable(diag?: ClientDiagnostic): boolean {
+  if (!diag || diag.error) return false;
+  if ((diag.directAudioCount || 0) > 0 || (diag.cipherAudioCount || 0) > 0 || (diag.muxedDirectCount || 0) > 0) {
+    return false;
+  }
+  const st = (diag.playabilityStatus || '').toUpperCase();
+  return st === 'UNPLAYABLE' || st === 'LOGIN_REQUIRED' || st === 'ERROR';
+}
+
 function streamCacheKey(
   videoId: string,
   formatPref: AudioFormatPref,
-  quality: AudioQualityPref
+  quality: AudioQualityPref,
+  sourceMode: StreamSourceMode
 ): string {
-  return `stream:${videoId}:${formatPref}:${quality}`;
+  return `stream:${videoId}:${formatPref}:${quality}:${sourceMode}`;
+}
+
+function unplayableCacheKey(videoId: string): string {
+  return `yt-unplayable:${videoId}`;
+}
+
+function saavnCacheKey(videoId: string): string {
+  return `stream-saavn:${videoId}`;
 }
 
 function getWorkerDefaultCache(): any | null {
@@ -263,27 +315,35 @@ export async function invalidateAudioStreamCache(
   formatPref: AudioFormatPref = 'mp4',
   quality: AudioQualityPref = 'high'
 ): Promise<void> {
-  const key = streamCacheKey(videoId, formatPref, quality);
-  await deleteCached(env, key, STREAM_CACHE_OPTIONS);
-
+  const keys = [
+    streamCacheKey(videoId, formatPref, quality, 'auto'),
+    streamCacheKey(videoId, formatPref, quality, 'youtube'),
+    streamCacheKey(videoId, formatPref, quality, 'fallback-first'),
+    unplayableCacheKey(videoId),
+    saavnCacheKey(videoId),
+  ];
   const workerCache = getWorkerDefaultCache();
-  if (workerCache) {
-    try {
-      await workerCache.delete(cacheRequestForKey(key));
-    } catch {
-      // ignore Cache API errors
+  for (const key of keys) {
+    await deleteCached(env, key, STREAM_CACHE_OPTIONS);
+    if (workerCache) {
+      try {
+        await workerCache.delete(cacheRequestForKey(key));
+      } catch {
+        // ignore Cache API errors
+      }
     }
   }
 }
 
 function makeInnertubeCandidate(
-  clientType: StreamClientType,
-  getClient: () => Promise<any>
+  clientType: Exclude<StreamClientType, 'JIOSAAVN'>,
+  getClient: (cookie?: string) => Promise<any>,
+  cookie?: string
 ): StreamClientCandidate {
   return {
     clientType,
     resolve: async (videoId: string): Promise<ClientResolveResult> => {
-      const yt = await getClient();
+      const yt = await getClient(cookie);
       const info = await yt.getBasicInfo(videoId);
       return {
         formats: (info.streaming_data?.adaptive_formats || []) as AudioFormatLike[],
@@ -299,21 +359,65 @@ function makeInnertubeCandidate(
   };
 }
 
-function defaultClientCandidates(): StreamClientCandidate[] {
+function defaultClientCandidates(env: WorkerEnv): StreamClientCandidate[] {
+  const cookie = env.YT_COOKIE;
   return [
-    makeInnertubeCandidate('VISIONOS', getYtVisionOs),
-    makeInnertubeCandidate('IOS', getYtIos),
-    makeInnertubeCandidate('ANDROID_VR', getYtAndroidVr),
-    makeInnertubeCandidate('ANDROID', getYtAndroid),
-    makeInnertubeCandidate('TV', getYtTv),
+    makeInnertubeCandidate('VISIONOS', getYtVisionOs, cookie),
+    makeInnertubeCandidate('IOS', getYtIos, cookie),
+    makeInnertubeCandidate('ANDROID_VR', getYtAndroidVr, cookie),
+    makeInnertubeCandidate('ANDROID', getYtAndroid, cookie),
+    makeInnertubeCandidate('TV', getYtTv, cookie),
   ];
+}
+
+async function resolveTrackHints(
+  videoId: string,
+  env: WorkerEnv,
+  hints?: Partial<TrackMatchTarget>
+): Promise<TrackMatchTarget | null> {
+  if (hints?.title && hints.title.trim()) {
+    return {
+      title: hints.title.trim(),
+      artist: hints.artist?.trim(),
+      durationSeconds: hints.durationSeconds,
+    };
+  }
+
+  // Reuse metadata cache populated by /api/metadata/:videoId when available
+  const cachedMeta = await getCached<TrackItem>(env, `metadata:${videoId}`);
+  if (cachedMeta?.title) {
+    return {
+      title: cachedMeta.title,
+      artist: cachedMeta.artist,
+      durationSeconds: cachedMeta.durationSeconds,
+    };
+  }
+
+  try {
+    const yt = await getYtMusic(env.YT_COOKIE);
+    const info = await yt.getBasicInfo(videoId);
+    const title = info.basic_info?.title;
+    if (!title) return null;
+    return {
+      title,
+      artist: info.basic_info?.author,
+      durationSeconds: info.basic_info?.duration,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function inspectAudioClients(
   videoId: string,
-  clients?: StreamClientCandidate[]
-): Promise<ClientDiagnostic[]> {
-  const candidates = clients || defaultClientCandidates();
+  env: WorkerEnv = {},
+  options: {
+    clients?: StreamClientCandidate[];
+    hints?: Partial<TrackMatchTarget>;
+    saavnResolver?: (target: TrackMatchTarget) => Promise<SaavnStreamMatch | null>;
+  } = {}
+): Promise<{ clients: ClientDiagnostic[]; jiosaavnPreview: Record<string, unknown> | null }> {
+  const candidates = options.clients || defaultClientCandidates(env);
   const results: ClientDiagnostic[] = [];
   for (const candidate of candidates) {
     try {
@@ -326,38 +430,63 @@ export async function inspectAudioClients(
       });
     }
   }
-  return results;
+
+  let jiosaavnPreview: Record<string, unknown> | null = null;
+  const hints = await resolveTrackHints(videoId, env, options.hints);
+  if (hints) {
+    try {
+      const match = await (options.saavnResolver || resolveJioSaavnStream)(hints);
+      jiosaavnPreview = match
+        ? {
+            found: true,
+            matchedTitle: match.matchedTitle,
+            matchedArtist: match.matchedArtist,
+            kbps: match.kbps,
+            mimeType: match.mimeType,
+            durationSeconds: match.durationSeconds,
+          }
+        : { found: false, searchedTitle: hints.title, searchedArtist: hints.artist || '' };
+    } catch (err: any) {
+      jiosaavnPreview = { found: false, error: err?.message || String(err) };
+    }
+  }
+
+  return { clients: results, jiosaavnPreview };
 }
 
 export interface ResolveStreamOptions {
   formatPref?: AudioFormatPref;
   quality?: AudioQualityPref;
+  sourceMode?: StreamSourceMode;
   forceRefresh?: boolean;
   clients?: StreamClientCandidate[];
+  hints?: Partial<TrackMatchTarget>;
+  saavnResolver?: (target: TrackMatchTarget) => Promise<SaavnStreamMatch | null>;
 }
 
-export async function resolveAudioStream(
+async function tryResolveYouTube(
   videoId: string,
   env: WorkerEnv,
-  options: ResolveStreamOptions = {}
-): Promise<ResolvedAudioStream> {
-  const formatPref = options.formatPref ?? 'mp4';
-  const quality = options.quality ?? 'high';
-  const forceRefresh = Boolean(options.forceRefresh);
-  const key = streamCacheKey(videoId, formatPref, quality);
-
+  formatPref: AudioFormatPref,
+  quality: AudioQualityPref,
+  forceRefresh: boolean,
+  clients?: StreamClientCandidate[]
+): Promise<{ stream: ResolvedAudioStream | null; summary: string }> {
   if (!forceRefresh) {
-    const cached = await readStreamCache(env, key);
-    if (cached) return cached;
+    const negHit = await getCached<string>(env, unplayableCacheKey(videoId), STREAM_CACHE_OPTIONS);
+    if (negHit) {
+      return { stream: null, summary: `cached-unplayable (${negHit})` };
+    }
   }
 
-  const clients = options.clients || defaultClientCandidates();
+  const candidates = clients || defaultClientCandidates(env);
   const diagnostics: ClientDiagnostic[] = [];
 
-  for (const candidate of clients) {
+  for (const candidate of candidates) {
     try {
       const info = await candidate.resolve(videoId);
-      diagnostics.push(buildClientDiagnostic(candidate.clientType, info));
+      const diag = buildClientDiagnostic(candidate.clientType, info);
+      diagnostics.push(diag);
 
       // 1. Prefer direct URLs from adaptive_formats
       let best = pickBestAudioFormat(info.formats, formatPref, quality, false);
@@ -388,35 +517,45 @@ export async function resolveAudioStream(
         }
       }
 
-      if (!best || !resolvedUrl) {
-        continue;
+      if (best && resolvedUrl) {
+        const contentLengthRaw =
+          typeof best.content_length === 'string'
+            ? Number(best.content_length)
+            : best.content_length;
+        const contentLength =
+          typeof contentLengthRaw === 'number' && Number.isFinite(contentLengthRaw) && contentLengthRaw > 0
+            ? contentLengthRaw
+            : undefined;
+
+        const resolved: ResolvedAudioStream = {
+          id: videoId,
+          url: resolvedUrl,
+          mimeType: normalizeAudioContentType(best.mime_type, 'audio/mp4'),
+          bitrate: best.bitrate || 128000,
+          itag: best.itag || 0,
+          audioQuality: best.audio_quality || 'AUDIO_QUALITY_MEDIUM',
+          durationSeconds: info.durationSeconds,
+          contentLength,
+          userAgent: info.userAgent,
+          clientType: candidate.clientType,
+          source: 'youtube',
+        };
+        return { stream: resolved, summary: '' };
       }
 
-      const contentLengthRaw =
-        typeof best.content_length === 'string'
-          ? Number(best.content_length)
-          : best.content_length;
-      const contentLength =
-        typeof contentLengthRaw === 'number' && Number.isFinite(contentLengthRaw) && contentLengthRaw > 0
-          ? contentLengthRaw
-          : undefined;
-
-      const resolved: ResolvedAudioStream = {
-        id: videoId,
-        url: resolvedUrl,
-        mimeType: normalizeAudioContentType(best.mime_type, 'audio/mp4'),
-        bitrate: best.bitrate || 128000,
-        itag: best.itag || 0,
-        audioQuality: best.audio_quality || 'AUDIO_QUALITY_MEDIUM',
-        durationSeconds: info.durationSeconds,
-        contentLength,
-        userAgent: info.userAgent,
-        clientType: candidate.clientType,
-      };
-
-      const ttlSeconds = parseExpireTtl(resolvedUrl);
-      await writeStreamCache(env, key, resolved, ttlSeconds);
-      return resolved;
+      // Short-circuit: if the first two primary clients return the exact same hard UNPLAYABLE
+      // status + reason, skip the remaining clients (avoids 1.5-2s wasted latency per track).
+      if (
+        diagnostics.length === 2 &&
+        isHardUnplayable(diagnostics[0]) &&
+        isHardUnplayable(diagnostics[1]) &&
+        diagnostics[0].playabilityStatus === diagnostics[1].playabilityStatus &&
+        (diagnostics[0].playabilityReason || '') === (diagnostics[1].playabilityReason || '')
+      ) {
+        const summary = formatDiagnosticSummary(diagnostics);
+        await setCached(env, unplayableCacheKey(videoId), summary, UNPLAYABLE_TTL_SECONDS, STREAM_CACHE_OPTIONS);
+        return { stream: null, summary };
+      }
     } catch (err: any) {
       diagnostics.push({
         clientType: candidate.clientType,
@@ -425,5 +564,97 @@ export async function resolveAudioStream(
     }
   }
 
-  throw new Error(`No playable direct audio format (${formatDiagnosticSummary(diagnostics)})`);
+  const summary = formatDiagnosticSummary(diagnostics);
+  if (diagnostics.length > 0 && diagnostics.every((d) => isHardUnplayable(d))) {
+    await setCached(env, unplayableCacheKey(videoId), summary, UNPLAYABLE_TTL_SECONDS, STREAM_CACHE_OPTIONS);
+  }
+  return { stream: null, summary };
+}
+
+async function tryResolveJioSaavn(
+  videoId: string,
+  env: WorkerEnv,
+  forceRefresh: boolean,
+  hints?: Partial<TrackMatchTarget>,
+  saavnResolver?: (target: TrackMatchTarget) => Promise<SaavnStreamMatch | null>
+): Promise<ResolvedAudioStream | null> {
+  const key = saavnCacheKey(videoId);
+  if (!forceRefresh) {
+    const cached = await readStreamCache(env, key);
+    if (cached) return cached;
+  }
+
+  const target = await resolveTrackHints(videoId, env, hints);
+  if (!target) return null;
+
+  const match = await (saavnResolver || resolveJioSaavnStream)(target);
+  if (!match) return null;
+
+  const resolved: ResolvedAudioStream = {
+    id: videoId,
+    url: match.url,
+    mimeType: match.mimeType,
+    bitrate: match.bitrate,
+    itag: 0,
+    audioQuality: match.kbps && match.kbps >= 256 ? 'AUDIO_QUALITY_HIGH' : 'AUDIO_QUALITY_MEDIUM',
+    durationSeconds: match.durationSeconds ?? target.durationSeconds,
+    userAgent: '',
+    clientType: 'JIOSAAVN',
+    source: 'jiosaavn',
+    matchedTitle: match.matchedTitle,
+    matchedArtist: match.matchedArtist,
+  };
+
+  await writeStreamCache(env, key, resolved, SAAVN_TTL_SECONDS);
+  return resolved;
+}
+
+export async function resolveAudioStream(
+  videoId: string,
+  env: WorkerEnv,
+  options: ResolveStreamOptions = {}
+): Promise<ResolvedAudioStream> {
+  const formatPref = options.formatPref ?? 'mp4';
+  const quality = options.quality ?? 'high';
+  const sourceMode = options.sourceMode ?? 'auto';
+  const forceRefresh = Boolean(options.forceRefresh);
+  const key = streamCacheKey(videoId, formatPref, quality, sourceMode);
+
+  if (!forceRefresh) {
+    const cached = await readStreamCache(env, key);
+    if (cached) return cached;
+  }
+
+  if (sourceMode === 'fallback-first') {
+    const saavn = await tryResolveJioSaavn(videoId, env, forceRefresh, options.hints, options.saavnResolver);
+    if (saavn) {
+      await writeStreamCache(env, key, saavn, SAAVN_TTL_SECONDS);
+      return saavn;
+    }
+    const ytAttempt = await tryResolveYouTube(videoId, env, formatPref, quality, forceRefresh, options.clients);
+    if (ytAttempt.stream) {
+      await writeStreamCache(env, key, ytAttempt.stream, parseExpireTtl(ytAttempt.stream.url));
+      return ytAttempt.stream;
+    }
+    throw new Error(`No playable audio format (JioSaavn: no match; ${ytAttempt.summary})`);
+  }
+
+  const ytAttempt = await tryResolveYouTube(videoId, env, formatPref, quality, forceRefresh, options.clients);
+  if (ytAttempt.stream) {
+    await writeStreamCache(env, key, ytAttempt.stream, parseExpireTtl(ytAttempt.stream.url));
+    return ytAttempt.stream;
+  }
+
+  if (sourceMode === 'auto') {
+    const saavn = await tryResolveJioSaavn(videoId, env, forceRefresh, options.hints, options.saavnResolver);
+    if (saavn) {
+      await writeStreamCache(env, key, saavn, SAAVN_TTL_SECONDS);
+      return saavn;
+    }
+    throw new Error(
+      `No playable direct audio format (${ytAttempt.summary}; JioSaavn: no confident match)`
+    );
+  }
+
+  throw new Error(`No playable direct audio format (${ytAttempt.summary})`);
 }

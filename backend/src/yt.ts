@@ -6,17 +6,42 @@ let ytIosPromise: Promise<Innertube> | null = null;
 let ytAndroidVrPromise: Promise<Innertube> | null = null;
 let ytAndroidPromise: Promise<Innertube> | null = null;
 let ytTvPromise: Promise<Innertube> | null = null;
+let activeCookieKey = '';
 
-function createClient(clientType?: ClientType): Promise<Innertube> {
+function resolveCookie(cookie?: string): string {
+  if (cookie && cookie.trim()) return cookie.trim();
+  if (typeof process !== 'undefined' && process.env?.YT_COOKIE?.trim()) {
+    return process.env.YT_COOKIE.trim();
+  }
+  return '';
+}
+
+function resetIfCookieChanged(nextCookie: string): void {
+  if (nextCookie !== activeCookieKey) {
+    activeCookieKey = nextCookie;
+    ytMusicPromise = null;
+    ytVisionOsPromise = null;
+    ytIosPromise = null;
+    ytAndroidVrPromise = null;
+    ytAndroidPromise = null;
+    ytTvPromise = null;
+  }
+}
+
+function createClient(clientType?: ClientType, cookie?: string): Promise<Innertube> {
+  const effectiveCookie = resolveCookie(cookie);
+  resetIfCookieChanged(effectiveCookie);
   return Innertube.create({
     ...(clientType ? { client_type: clientType } : {}),
+    ...(effectiveCookie ? { cookie: effectiveCookie } : {}),
     cache: undefined,
   });
 }
 
-export function getYtMusic(): Promise<Innertube> {
+export function getYtMusic(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytMusicPromise) {
-    ytMusicPromise = createClient().catch((err: unknown) => {
+    ytMusicPromise = createClient(undefined, cookie).catch((err: unknown) => {
       ytMusicPromise = null;
       throw err;
     });
@@ -24,9 +49,10 @@ export function getYtMusic(): Promise<Innertube> {
   return ytMusicPromise!;
 }
 
-export function getYtVisionOs(): Promise<Innertube> {
+export function getYtVisionOs(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytVisionOsPromise) {
-    ytVisionOsPromise = createClient(ClientType.VISIONOS).catch((err: unknown) => {
+    ytVisionOsPromise = createClient(ClientType.VISIONOS, cookie).catch((err: unknown) => {
       ytVisionOsPromise = null;
       throw err;
     });
@@ -34,9 +60,10 @@ export function getYtVisionOs(): Promise<Innertube> {
   return ytVisionOsPromise!;
 }
 
-export function getYtIos(): Promise<Innertube> {
+export function getYtIos(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytIosPromise) {
-    ytIosPromise = createClient(ClientType.IOS).catch((err: unknown) => {
+    ytIosPromise = createClient(ClientType.IOS, cookie).catch((err: unknown) => {
       ytIosPromise = null;
       throw err;
     });
@@ -44,9 +71,10 @@ export function getYtIos(): Promise<Innertube> {
   return ytIosPromise!;
 }
 
-export function getYtAndroidVr(): Promise<Innertube> {
+export function getYtAndroidVr(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytAndroidVrPromise) {
-    ytAndroidVrPromise = createClient(ClientType.ANDROID_VR).catch((err: unknown) => {
+    ytAndroidVrPromise = createClient(ClientType.ANDROID_VR, cookie).catch((err: unknown) => {
       ytAndroidVrPromise = null;
       throw err;
     });
@@ -54,9 +82,10 @@ export function getYtAndroidVr(): Promise<Innertube> {
   return ytAndroidVrPromise!;
 }
 
-export function getYtAndroid(): Promise<Innertube> {
+export function getYtAndroid(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytAndroidPromise) {
-    ytAndroidPromise = createClient(ClientType.ANDROID).catch((err: unknown) => {
+    ytAndroidPromise = createClient(ClientType.ANDROID, cookie).catch((err: unknown) => {
       ytAndroidPromise = null;
       throw err;
     });
@@ -64,9 +93,10 @@ export function getYtAndroid(): Promise<Innertube> {
   return ytAndroidPromise!;
 }
 
-export function getYtTv(): Promise<Innertube> {
+export function getYtTv(cookie?: string): Promise<Innertube> {
+  resetIfCookieChanged(resolveCookie(cookie));
   if (!ytTvPromise) {
-    ytTvPromise = createClient(ClientType.TV).catch((err: unknown) => {
+    ytTvPromise = createClient(ClientType.TV, cookie).catch((err: unknown) => {
       ytTvPromise = null;
       throw err;
     });

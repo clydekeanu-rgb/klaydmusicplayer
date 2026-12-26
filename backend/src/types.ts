@@ -11,13 +11,17 @@ export interface TrackItem {
 
 export interface StreamResponse {
   id: string;
-  streamUrl: string;
+  streamUrl?: string;
+  directUrl?: string;
   proxyUrl: string;
   mimeType: string;
   bitrate: number;
   itag: number;
   audioQuality: string;
   durationSeconds?: number;
+  source?: 'youtube' | 'jiosaavn';
+  matchedTitle?: string;
+  matchedArtist?: string;
 }
 
 export interface LyricLine {
@@ -39,4 +43,5 @@ export interface LyricsResponse {
 export interface WorkerEnv {
   ENVIRONMENT?: string;
   MUSIC_CACHE?: any;
+  YT_COOKIE?: string;
 }

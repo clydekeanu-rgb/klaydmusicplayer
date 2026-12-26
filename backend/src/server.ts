@@ -8,7 +8,11 @@ console.log(`klyd Music Backend starting on http://${host}:${port}`);
 
 serve(
   {
-    fetch: (req: Request) => worker.fetch(req, { ENVIRONMENT: process.env.NODE_ENV || 'production' }),
+    fetch: (req: Request) =>
+      worker.fetch(req, {
+        ENVIRONMENT: process.env.NODE_ENV || 'production',
+        YT_COOKIE: process.env.YT_COOKIE,
+      }),
     port,
     hostname: host,
   },

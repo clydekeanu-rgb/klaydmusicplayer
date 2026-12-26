@@ -106,6 +106,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
           </div>
 
+          {/* Fallback Audio Mirror (BitChord-style JioSaavn 320kbps AAC) */}
+          <div className="space-y-3 pt-3 border-t border-white/5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="space-y-0.5 pr-2">
+                <span className="text-sm font-semibold text-white">Fallback Audio Mirror (AAC 320)</span>
+                <p className="text-[11px] text-white/50">
+                  Matches blocked YouTube Music tracks on JioSaavn (320 kbps MP4) so background playback works on Render.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    enableFallbackMirror: !settings.enableFallbackMirror,
+                    ...(!settings.enableFallbackMirror ? {} : { preferFallbackMirror: false }),
+                  })
+                }
+                className={`w-12 h-6 rounded-full transition-colors relative shrink-0 ${
+                  settings.enableFallbackMirror ? 'bg-emerald-500' : 'bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white transition-transform transform absolute top-0.5 ${
+                    settings.enableFallbackMirror ? 'translate-x-6' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {settings.enableFallbackMirror && (
+              <div className="flex items-center justify-between gap-3 pl-2 border-l border-white/10">
+                <div className="space-y-0.5 pr-2">
+                  <span className="text-xs font-semibold text-white/90">Prefer Mirror First</span>
+                  <p className="text-[11px] text-white/45">
+                    Skips the YouTube probe first for faster track starts on Render.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ preferFallbackMirror: !settings.preferFallbackMirror })
+                  }
+                  className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${
+                    settings.preferFallbackMirror ? 'bg-emerald-500' : 'bg-white/20'
+                  }`}
+                >
+                  <div
+                    className={`w-4 h-4 rounded-full bg-white transition-transform transform absolute top-0.5 ${
+                      settings.preferFallbackMirror ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Audio Quality */}
           <div className="flex items-center justify-between pt-3 border-t border-white/5 gap-3">
             <div className="space-y-0.5">
@@ -254,10 +310,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1.5 text-xs text-white/60">
             <div className="flex items-center gap-2 text-white font-medium">
               <Server className="w-4 h-4 text-emerald-400" />
-              <span>HTML5 Stream Proxy + MediaSession</span>
+              <span>Multi-Source HTML5 + Chunked Proxy</span>
             </div>
             <p className="text-[11px] text-white/40 leading-relaxed">
-              Serves AAC/MP4 byte-range streams via InnerTube with MediaSession lock-screen controls and YouTube embed fallback.
+              Combines InnerTube bounded-range chunking, 320 kbps AAC/MP4 fallback matching, MediaSession lock-screen controls, and YouTube embed fallback.
             </p>
           </div>
         </div>

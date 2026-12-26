@@ -315,6 +315,7 @@ test('resolveAudioStream falls back to muxed formats and deciphered cipher forma
         'vid-none',
         {},
         {
+          sourceMode: 'youtube',
           clients: [
             {
               clientType: 'VISIONOS',
@@ -343,9 +344,10 @@ test('resolveAudioStream falls back to muxed formats and deciphered cipher forma
 test('handleStream ?debug=1 returns per-client diagnostics without resolving URLs', async () => {
   const res = await handleStream(
     'vid-dbg',
-    new Request('http://127.0.0.1:8787/api/stream/vid-dbg?debug=1'),
+    new Request('http://127.0.0.1:8787/api/stream/vid-dbg?debug=1&title=TestSong'),
     {},
     {
+      saavnResolver: async () => null,
       clients: [
         {
           clientType: 'VISIONOS',
@@ -363,5 +365,162 @@ test('handleStream ?debug=1 returns per-client diagnostics without resolving URL
   const json = (await res.json()) as any;
   assert.equal(json.clients[0].clientType, 'VISIONOS');
   assert.equal(json.clients[0].hasHls, true);
+  assert.equal(json.jiosaavnPreview?.found, false);
+});
+
+test('resolveAudioStream short-circuits identical UNPLAYABLE errors, caches negative hit, and falls back to JioSaavn', async () => {
+  const called: string[] = [];
+  const makeUnplayable = (clientType: 'VISIONOS' | 'IOS' | 'ANDROID_VR' | 'ANDROID' | 'TV') => ({
+    clientType,
+    resolve: async () => {
+      called.push(clientType);
+      return {
+        formats: [],
+        playabilityStatus: 'UNPLAYABLE',
+        playabilityReason: 'This content isn’t available.',
+        userAgent: `${clientType}UA`,
+      };
+    },
+  });
+
+  await invalidateAudioStreamCache('vid-sc', {}, 'mp4', 'high');
+  const resolved = await resolveAudioStream(
+    'vid-sc',
+    {},
+    {
+      clients: [
+        makeUnplayable('VISIONOS'),
+        makeUnplayable('IOS'),
+        makeUnplayable('ANDROID_VR'),
+        makeUnplayable('ANDROID'),
+        makeUnplayable('TV'),
+      ],
+      hints: { title: 'Starboy', artist: 'The Weeknd', durationSeconds: 230 },
+      saavnResolver: async () => ({
+        url: 'https://aac.saavncdn.com/396/starboy_320.mp4',
+        kbps: 320,
+        bitrate: 320000,
+        mimeType: 'audio/mp4',
+        matchedId: 'TcDP-KUl',
+        matchedTitle: 'Starboy',
+        matchedArtist: 'The Weeknd',
+        durationSeconds: 230,
+        explicit: true,
+      }),
+    }
+  );
+
+  // Should stop after VISIONOS + IOS instead of hitting ANDROID_VR/ANDROID/TV
+  assert.deepEqual(called, ['VISIONOS', 'IOS']);
+  assert.equal(resolved.source, 'jiosaavn');
+  assert.equal(resolved.bitrate, 320000);
+
+  // 302 redirect by default
+  const redirectRes = await handleAudioProxy(
+    'vid-sc',
+    new Request('http://localhost:8787/api/stream/vid-sc/audio?title=Starboy&artist=The+Weeknd&duration=230'),
+    {}
+  );
+  assert.equal(redirectRes.status, 302);
+  assert.equal(redirectRes.headers.get('location'), 'https://aac.saavncdn.com/396/starboy_320.mp4');
+  assert.equal(redirectRes.headers.get('x-audio-source'), 'jiosaavn');
+
+  // ?proxy=1 streams through backend
+  const proxiedRes = await handleAudioProxy(
+    'vid-sc',
+    new Request('http://localhost:8787/api/stream/vid-sc/audio?proxy=1&title=Starboy&artist=The+Weeknd&duration=230', {
+      headers: { Range: 'bytes=0-1' },
+    }),
+    {},
+    {
+      fetchFn: async () =>
+        new Response(new Uint8Array([9, 8]), {
+          status: 206,
+          headers: { 'Content-Type': 'audio/mp4', 'Content-Range': 'bytes 0-1/100', 'Content-Length': '2' },
+        }),
+    }
+  );
+  assert.equal(proxiedRes.status, 206);
+  assert.equal(proxiedRes.headers.get('x-audio-source'), 'jiosaavn');
+
+  // Strict youtube-only mode should hit negative cache without calling YouTube clients again
+  called.length = 0;
+  await assert.rejects(
+    () =>
+      resolveAudioStream(
+        'vid-sc',
+        {},
+        {
+          sourceMode: 'youtube',
+          clients: [makeUnplayable('VISIONOS'), makeUnplayable('IOS')],
+        }
+      ),
+    /cached-unplayable/
+  );
+  assert.equal(called.length, 0);
+});
+
+test('handleAudioProxy chunks unbounded googlevideo.com requests into bounded upstream ranges', async () => {
+  const totalBytes = 2 * 1024 * 1024 + 500; // slightly over 2 MB -> 3 upstream 1MB chunks
+  const sentRanges: string[] = [];
+  const fullData = new Uint8Array(totalBytes);
+  for (let i = 0; i < totalBytes; i++) fullData[i] = i % 251;
+
+  await invalidateAudioStreamCache('vid-chunk', {}, 'mp4', 'high');
+  const res = await handleAudioProxy(
+    'vid-chunk',
+    new Request('http://localhost:8787/api/stream/vid-chunk/audio?format=mp4&quality=high'),
+    {},
+    {
+      clients: [
+        {
+          clientType: 'IOS',
+          resolve: async () => ({
+            formats: [
+              {
+                has_audio: true,
+                has_video: false,
+                mime_type: 'audio/mp4',
+                bitrate: 128000,
+                itag: 140,
+                url: 'https://rr1---sn-test.googlevideo.com/videoplayback?c=IOS&expire=2000000000',
+                content_length: totalBytes,
+              },
+            ],
+            userAgent: 'IosUA',
+          }),
+        },
+      ],
+      fetchFn: async (_url, init) => {
+        const range = new Headers(init?.headers).get('range') || '';
+        sentRanges.push(range);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        assert.ok(match, `Expected bounded range header, got ${range}`);
+        const s = Number(match[1]);
+        const e = Math.min(Number(match[2]), totalBytes - 1);
+        return new Response(fullData.subarray(s, e + 1), {
+          status: 206,
+          headers: {
+            'Content-Type': 'audio/mp4',
+            'Content-Range': `bytes ${s}-${e}/${totalBytes}`,
+            'Content-Length': String(e - s + 1),
+          },
+        });
+      },
+    }
+  );
+
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-length'), String(totalBytes));
+  assert.equal(res.headers.get('x-audio-source'), 'youtube');
+  const body = new Uint8Array(await res.arrayBuffer());
+  assert.equal(body.byteLength, totalBytes);
+  assert.equal(body[0], fullData[0]);
+  assert.equal(body[totalBytes - 1], fullData[totalBytes - 1]);
+  assert.deepEqual(sentRanges, [
+    'bytes=0-1048575',
+    'bytes=1048576-2097151',
+    `bytes=2097152-${totalBytes - 1}`,
+  ]);
 });
 

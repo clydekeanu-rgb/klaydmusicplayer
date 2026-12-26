@@ -30,6 +30,7 @@ interface FullPlayerProps {
   lyrics: LyricsData | null;
   isLyricsLoading: boolean;
   activeEngine?: 'html5' | 'youtube';
+  activeStreamSource?: 'youtube' | 'jiosaavn' | null;
   engineFallbackReason?: string | null;
   needsTapToPlay?: boolean;
   onClose: () => void;
@@ -62,6 +63,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   lyrics,
   isLyricsLoading,
   activeEngine = 'html5',
+  activeStreamSource = null,
   engineFallbackReason = null,
   needsTapToPlay = false,
   onClose,
@@ -191,12 +193,20 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
                 Embed fallback &mdash; lock screen may pause
               </span>
             </div>
+          ) : engineFallbackReason ? (
+            <div className="flex justify-center pt-0.5">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-rose-300 border border-red-500/25 max-w-full truncate">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span className="truncate">{engineFallbackReason}</span>
+              </span>
+            </div>
           ) : (
-            engineFallbackReason && (
+            activeStreamSource && (
               <div className="flex justify-center pt-0.5">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-rose-300 border border-red-500/25 max-w-full truncate">
-                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{engineFallbackReason}</span>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide bg-emerald-500/10 text-emerald-300/90 border border-emerald-500/20">
+                  {activeStreamSource === 'jiosaavn'
+                    ? 'AAC 320 · Background Ready'
+                    : 'Direct Audio · Background Ready'}
                 </span>
               </div>
             )

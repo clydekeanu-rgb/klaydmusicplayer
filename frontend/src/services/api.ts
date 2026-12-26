@@ -117,19 +117,45 @@ export async function searchTracks(query: string): Promise<Track[]> {
   return data.results || [];
 }
 
+export interface StreamRequestOptions {
+  quality?: AudioQuality;
+  refresh?: boolean;
+  title?: string;
+  artist?: string;
+  durationSeconds?: number;
+  enableFallbackMirror?: boolean;
+  preferFallbackMirror?: boolean;
+}
+
+function buildStreamParams(options: StreamRequestOptions = {}): URLSearchParams {
+  const params = new URLSearchParams({
+    format: 'mp4',
+    quality: options.quality || 'high',
+  });
+  if (options.refresh) params.set('refresh', '1');
+  if (options.title) params.set('title', options.title);
+  if (options.artist) params.set('artist', options.artist);
+  if (options.durationSeconds && Number.isFinite(options.durationSeconds) && options.durationSeconds > 0) {
+    params.set('duration', String(Math.round(options.durationSeconds)));
+  }
+  if (options.enableFallbackMirror === false) params.set('fallback', '0');
+  if (options.enableFallbackMirror !== false && options.preferFallbackMirror) {
+    params.set('prefer', 'fallback');
+  }
+  return params;
+}
+
 export function getAudioProxyUrl(
   videoId: string,
-  quality: AudioQuality = 'high',
+  qualityOrOptions: AudioQuality | StreamRequestOptions = 'high',
   refresh = false
 ): string {
   const base = getApiBase();
-  const params = new URLSearchParams({
-    format: 'mp4',
-    quality,
-  });
-  if (refresh) {
-    params.set('refresh', '1');
-  }
+  const options: StreamRequestOptions =
+    typeof qualityOrOptions === 'string'
+      ? { quality: qualityOrOptions, refresh }
+      : qualityOrOptions;
+  const params = buildStreamParams(options);
   return `${base}/stream/${encodeURIComponent(videoId)}/audio?${params.toString()}`;
 }
 
@@ -149,12 +175,15 @@ export function clearStreamPrefetchCache(videoId?: string): void {
 
 export async function getTrackStream(
   id: string,
-  quality: AudioQuality = 'high',
+  qualityOrOptions: AudioQuality | StreamRequestOptions = 'high',
   refresh = false
 ): Promise<StreamInfo> {
   const base = getApiBase();
-  const params = new URLSearchParams({ format: 'mp4', quality });
-  if (refresh) params.set('refresh', '1');
+  const options: StreamRequestOptions =
+    typeof qualityOrOptions === 'string'
+      ? { quality: qualityOrOptions, refresh }
+      : qualityOrOptions;
+  const params = buildStreamParams(options);
 
   const res = await fetch(`${base}/stream/${encodeURIComponent(id)}?${params.toString()}`);
   if (!res.ok) {
@@ -169,11 +198,22 @@ export async function getTrackStream(
 
 export function prefetchTrackStream(
   id: string,
-  quality: AudioQuality = 'high'
+  qualityOrOptions: AudioQuality | StreamRequestOptions = 'high'
 ): Promise<StreamInfo | null> {
   if (!id) return Promise.resolve(null);
   const base = getApiBase();
-  const key = `${base}|${id}|${quality}`;
+  const options: StreamRequestOptions =
+    typeof qualityOrOptions === 'string'
+      ? { quality: qualityOrOptions }
+      : qualityOrOptions;
+  const quality = options.quality || 'high';
+  const modeKey =
+    options.enableFallbackMirror === false
+      ? 'yt'
+      : options.preferFallbackMirror
+      ? 'fb'
+      : 'auto';
+  const key = `${base}|${id}|${quality}|${modeKey}`;
   const cached = streamPrefetchCache.get(key);
   if (cached && Date.now() < cached.expiresAt) {
     return Promise.resolve(cached.data);
@@ -182,7 +222,7 @@ export function prefetchTrackStream(
   const existing = inFlightPrefetches.get(key);
   if (existing) return existing;
 
-  const req = getTrackStream(id, quality)
+  const req = getTrackStream(id, options)
     .then((data) => {
       streamPrefetchCache.set(key, {
         data,

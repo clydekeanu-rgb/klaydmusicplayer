@@ -540,6 +540,7 @@ export function App() {
           lyrics={player.lyrics}
           isLyricsLoading={player.isLyricsLoading}
           activeEngine={player.activeEngine}
+          activeStreamSource={player.activeStreamSource}
           engineFallbackReason={player.engineFallbackReason}
           needsTapToPlay={player.needsTapToPlay}
           onClose={() => player.setIsFullPlayerOpen(false)}

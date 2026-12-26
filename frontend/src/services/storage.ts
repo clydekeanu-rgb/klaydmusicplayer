@@ -121,6 +121,8 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   volume: 0.85,
   autoQueueRadio: true,
   playbackEngine: 'auto',
+  enableFallbackMirror: true,
+  preferFallbackMirror: false,
 };
 
 export function getSavedSettings(): PlayerSettings {
@@ -150,6 +152,14 @@ export function getSavedSettings(): PlayerSettings {
             typeof parsed.autoQueueRadio === 'boolean'
               ? parsed.autoQueueRadio
               : DEFAULT_SETTINGS.autoQueueRadio,
+          enableFallbackMirror:
+            typeof parsed.enableFallbackMirror === 'boolean'
+              ? parsed.enableFallbackMirror
+              : DEFAULT_SETTINGS.enableFallbackMirror,
+          preferFallbackMirror:
+            typeof parsed.preferFallbackMirror === 'boolean'
+              ? parsed.preferFallbackMirror
+              : DEFAULT_SETTINGS.preferFallbackMirror,
         };
       }
     }

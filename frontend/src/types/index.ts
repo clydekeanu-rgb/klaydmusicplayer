@@ -34,12 +34,16 @@ export type PlaybackEngineMode = 'auto' | 'html5' | 'youtube';
 export interface StreamInfo {
   id: string;
   streamUrl?: string;
+  directUrl?: string;
   proxyUrl: string;
   mimeType: string;
   bitrate: number;
   itag?: number;
   audioQuality?: string;
   durationSeconds?: number;
+  source?: 'youtube' | 'jiosaavn';
+  matchedTitle?: string;
+  matchedArtist?: string;
 }
 
 export interface PlayerSettings {
@@ -48,4 +52,6 @@ export interface PlayerSettings {
   volume: number; // 0 to 1
   autoQueueRadio: boolean;
   playbackEngine: PlaybackEngineMode;
+  enableFallbackMirror: boolean;
+  preferFallbackMirror: boolean;
 }
