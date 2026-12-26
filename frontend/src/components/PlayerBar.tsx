@@ -16,6 +16,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { Track, RepeatMode } from '../types';
+import { CastButton, CastUIState } from './CastButton';
 
 interface PlayerBarProps {
   currentTrack: Track | null;
@@ -30,6 +31,8 @@ interface PlayerBarProps {
   isLyricsOpen: boolean;
   isQueueOpen: boolean;
   queueLength: number;
+  cast?: CastUIState;
+  onCast?: () => void;
   onTogglePlay: () => void;
   onPrevious: () => void;
   onNext: () => void;
@@ -63,6 +66,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   isLyricsOpen,
   isQueueOpen,
   queueLength,
+  cast,
+  onCast,
   onTogglePlay,
   onPrevious,
   onNext,
@@ -237,8 +242,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           </div>
         </div>
 
-        {/* Right: Volume & Drawer Toggles */}
+        {/* Right: Cast, Drawers & Volume */}
         <div className="flex items-center justify-end gap-2.5 w-1/4 sm:w-1/3">
+          {cast && onCast && <CastButton cast={cast} onClick={onCast} size="sm" />}
+
           {/* Synced lyrics toggle */}
           <button
             onClick={onToggleLyrics}

@@ -159,6 +159,19 @@ export function getAudioProxyUrl(
   return `${base}/stream/${encodeURIComponent(videoId)}/audio?${params.toString()}`;
 }
 
+export function getAbsoluteAudioProxyUrl(
+  videoId: string,
+  qualityOrOptions: AudioQuality | StreamRequestOptions = 'high',
+  refresh = false
+): string {
+  const url = getAudioProxyUrl(videoId, qualityOrOptions, refresh);
+  if (/^https?:\/\//i.test(url)) return url;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return new URL(url, window.location.origin).href;
+  }
+  return url;
+}
+
 export function clearStreamPrefetchCache(videoId?: string): void {
   if (!videoId) {
     streamPrefetchCache.clear();

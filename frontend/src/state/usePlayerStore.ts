@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { Track, LyricsData, RepeatMode, PlayerSettings } from '../types';
 import { PlayerEngine, getPlayerEngine } from '../audio/PlayerEngine';
+import { CastManager, getCastManager } from '../audio/castManager';
+import { CastUIState } from '../components/CastButton';
 import { getTrackMetadata, getTrackLyrics, getRelatedTracks, prefetchTrackStream } from '../services/api';
 import {
   updateMediaSession,
@@ -37,6 +39,20 @@ export function usePlayer() {
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
 
+  // Remote playback (Google Cast / AirPlay)
+  const [castInfo, setCastInfo] = useState({
+    sdkReady: false,
+    hasDevices: false,
+    isConnecting: false,
+    isConnected: false,
+    deviceName: null as string | null,
+  });
+  const [airPlayInfo, setAirPlayInfo] = useState({
+    supported: false,
+    available: false,
+    active: false,
+  });
+
   // UI state
   const [isFullPlayerOpen, setIsFullPlayerOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
@@ -44,6 +60,8 @@ export function usePlayer() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const engineRef = useRef<PlayerEngine | null>(null);
+  const castManagerRef = useRef<CastManager | null>(null);
+  const isCastingRef = useRef(false);
   const queueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(-1);
   const repeatModeRef = useRef<RepeatMode>('off');
@@ -59,27 +77,32 @@ export function usePlayer() {
   currentTrackRef.current = currentTrack;
   isPlayingRef.current = isPlaying;
 
-  // Initialize PlayerEngine
+  // Initialize PlayerEngine & Google Cast sender
   useEffect(() => {
     const engine = getPlayerEngine({
       onTimeUpdate: (cur, dur) => {
+        if (isCastingRef.current) return;
         setCurrentTime(cur);
         if (dur > 0) setDuration(dur);
         updatePositionState(dur, 1, cur, false);
       },
       onDurationChange: (dur) => {
+        if (isCastingRef.current) return;
         if (dur > 0) {
           setDuration(dur);
           updatePositionState(dur, 1, engine.getCurrentTime(), true);
         }
       },
       onEnded: () => {
+        if (isCastingRef.current) return;
         handleTrackEnded();
       },
       onTrackNearEnd: () => {
+        if (isCastingRef.current) return;
         handleTrackNearEnd();
       },
       onPlayStateChange: (playing, buffering) => {
+        if (isCastingRef.current) return;
         setIsPlaying(playing);
         setIsBuffering(buffering);
         if (playing && !buffering) {
@@ -89,15 +112,20 @@ export function usePlayer() {
         updatePositionState(engine.getDuration(), 1, engine.getCurrentTime(), true);
       },
       onAutoplayBlocked: (reason) => {
+        if (isCastingRef.current) return;
         setNeedsTapToPlay(true);
         setPlaybackError((prev) => prev || reason);
         setIsBuffering(false);
         setIsPlaying(false);
       },
       onError: (err) => {
+        if (isCastingRef.current) return;
         console.error('Player engine error:', err);
         setIsBuffering(false);
         setPlaybackError(err);
+      },
+      onAirPlayStateChange: (info) => {
+        setAirPlayInfo(info);
       },
     });
 
@@ -105,7 +133,85 @@ export function usePlayer() {
     engine.setCrossfadeDuration(settings.crossfadeDuration);
     engine.setAudioQuality(settings.audioQuality);
     engine.setFallbackMirrorOptions(settings.enableFallbackMirror, settings.preferFallbackMirror);
+    setAirPlayInfo(engine.getAirPlayState());
     engineRef.current = engine;
+
+    const castManager = getCastManager({
+      onAvailabilityChange: (info) => {
+        setCastInfo(info);
+      },
+      onSessionChange: (connected, _deviceName) => {
+        const wasCasting = isCastingRef.current;
+        isCastingRef.current = connected;
+
+        if (connected && !wasCasting) {
+          const resumePos = engine.getCurrentTime() || 0;
+          engine.pause();
+          setNeedsTapToPlay(false);
+          setPlaybackError(null);
+
+          const activeTrack = currentTrackRef.current;
+          if (activeTrack) {
+            const q = queueRef.current.length > 0 ? queueRef.current : [activeTrack];
+            const idx = Math.max(
+              0,
+              currentIndexRef.current >= 0
+                ? currentIndexRef.current
+                : q.findIndex((t) => t.id === activeTrack.id)
+            );
+            setIsBuffering(true);
+            castManager.loadQueue(q, idx, resumePos, {
+              quality: settingsRef.current.audioQuality,
+              enableFallbackMirror: settingsRef.current.enableFallbackMirror,
+              preferFallbackMirror: settingsRef.current.preferFallbackMirror,
+              repeatMode: repeatModeRef.current,
+            });
+          }
+        } else if (!connected && wasCasting) {
+          const lastTime = castManager.getLastKnownTime();
+          setCurrentTime(lastTime);
+          setIsPlaying(false);
+          setIsBuffering(false);
+          updatePlaybackState('paused');
+        }
+      },
+      onPlaybackUpdate: (update) => {
+        if (!isCastingRef.current) return;
+
+        if (update.trackId && update.trackId !== currentTrackRef.current?.id) {
+          const existingIdx = queueRef.current.findIndex((t) => t.id === update.trackId);
+          if (existingIdx !== -1) {
+            setCurrentIndex(existingIdx);
+            setCurrentTrack(queueRef.current[existingIdx]);
+          } else if (update.title) {
+            const restored: Track = {
+              id: update.trackId,
+              title: update.title,
+              artist: update.artist || '',
+              thumbnail: update.thumbnail || '',
+              durationSeconds: update.duration > 0 ? Math.round(update.duration) : undefined,
+            };
+            setCurrentTrack(restored);
+            if (queueRef.current.length === 0) {
+              setQueue([restored]);
+              setCurrentIndex(0);
+            }
+          }
+        }
+
+        setCurrentTime(update.currentTime);
+        if (update.duration > 0) setDuration(update.duration);
+        setIsPlaying(update.isPlaying);
+        setIsBuffering(update.isBuffering);
+        updatePlaybackState(update.isPlaying ? 'playing' : 'paused');
+        updatePositionState(update.duration, 1, update.currentTime, false);
+      },
+      onError: (message) => {
+        setPlaybackError(message);
+        setIsBuffering(false);
+      },
+    });
+    castManagerRef.current = castManager;
   }, []);
 
   // Re-sync MediaSession position and iOS audio session when returning from background
@@ -113,15 +219,17 @@ export function usePlayer() {
     if (typeof document === 'undefined') return;
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && engineRef.current) {
-        if (isPlayingRef.current) {
+        if (isPlayingRef.current && !isCastingRef.current) {
           ensurePlaybackAudioSession();
         }
-        updatePositionState(
-          engineRef.current.getDuration(),
-          1,
-          engineRef.current.getCurrentTime(),
-          true
-        );
+        if (!isCastingRef.current) {
+          updatePositionState(
+            engineRef.current.getDuration(),
+            1,
+            engineRef.current.getCurrentTime(),
+            true
+          );
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -257,17 +365,23 @@ export function usePlayer() {
       setCurrentTime(0);
       setDuration(track.durationSeconds || 0);
 
+      let nextQueue = queueRef.current;
+      let nextIdx = 0;
+
       if (queueIndex !== undefined) {
+        nextIdx = queueIndex;
         setCurrentIndex(queueIndex);
       } else {
         const q = queueRef.current;
         const existingIdx = q.findIndex((t) => t.id === track.id);
         if (existingIdx !== -1) {
+          nextIdx = existingIdx;
           setCurrentIndex(existingIdx);
         } else {
-          const newQueue = [...q, track];
-          setQueue(newQueue);
-          setCurrentIndex(newQueue.length - 1);
+          nextQueue = [...q, track];
+          nextIdx = nextQueue.length - 1;
+          setQueue(nextQueue);
+          setCurrentIndex(nextIdx);
         }
       }
 
@@ -277,7 +391,15 @@ export function usePlayer() {
         durationSeconds: track.durationSeconds,
       };
 
-      if (engineRef.current) {
+      if (isCastingRef.current && castManagerRef.current) {
+        const castQueue = nextQueue.length > 0 ? nextQueue : [track];
+        castManagerRef.current.loadQueue(castQueue, nextIdx, 0, {
+          quality: settingsRef.current.audioQuality,
+          enableFallbackMirror: settingsRef.current.enableFallbackMirror,
+          preferFallbackMirror: settingsRef.current.preferFallbackMirror,
+          repeatMode: repeatModeRef.current,
+        });
+      } else if (engineRef.current) {
         engineRef.current.playTrack(track.id, enableCrossfade, hints);
       }
 
@@ -313,7 +435,8 @@ export function usePlayer() {
   };
 
   const togglePlay = () => {
-    if (!engineRef.current || !currentTrackRef.current) return;
+    if (!currentTrackRef.current) return;
+    if (!isCastingRef.current && !engineRef.current) return;
     if (isPlayingRef.current) {
       pause();
     } else {
@@ -322,10 +445,20 @@ export function usePlayer() {
   };
 
   const pause = () => {
+    if (isCastingRef.current && castManagerRef.current) {
+      castManagerRef.current.pause();
+      return;
+    }
     engineRef.current?.pause();
   };
 
   const resume = () => {
+    if (isCastingRef.current && castManagerRef.current) {
+      setNeedsTapToPlay(false);
+      setPlaybackError(null);
+      castManagerRef.current.play();
+      return;
+    }
     ensurePlaybackAudioSession();
     setNeedsTapToPlay(false);
     setPlaybackError(null);
@@ -333,9 +466,13 @@ export function usePlayer() {
   };
 
   const seek = (seconds: number) => {
-    const dur = engineRef.current?.getDuration() || duration;
+    const dur = isCastingRef.current ? duration : engineRef.current?.getDuration() || duration;
     const clamped = dur > 0 ? Math.max(0, Math.min(seconds, dur)) : Math.max(0, seconds);
-    engineRef.current?.seek(clamped);
+    if (isCastingRef.current && castManagerRef.current) {
+      castManagerRef.current.seek(clamped);
+    } else {
+      engineRef.current?.seek(clamped);
+    }
     setCurrentTime(clamped);
     updatePositionState(dur, 1, clamped, true);
   };
@@ -348,6 +485,9 @@ export function usePlayer() {
 
       if (partial.volume !== undefined) {
         engineRef.current?.setVolume(updated.volume);
+        if (isCastingRef.current) {
+          castManagerRef.current?.setVolume(updated.volume);
+        }
       }
       if (partial.crossfadeDuration !== undefined) {
         engineRef.current?.setCrossfadeDuration(updated.crossfadeDuration);
@@ -407,9 +547,11 @@ export function usePlayer() {
     }
   };
 
-  // Previous track (reads live engine time to avoid stale React state inside MediaSession callbacks)
+  // Previous track (reads live engine/cast time to avoid stale React state inside MediaSession callbacks)
   const previousTrack = () => {
-    const liveTime = engineRef.current?.getCurrentTime() || 0;
+    const liveTime = isCastingRef.current
+      ? castManagerRef.current?.getLastKnownTime() || 0
+      : engineRef.current?.getCurrentTime() || 0;
     if (liveTime > 3) {
       seek(0);
       return;
@@ -512,6 +654,44 @@ export function usePlayer() {
     setIsFav(newState);
   };
 
+  const cast: CastUIState =
+    castInfo.isConnected || castInfo.isConnecting || castInfo.sdkReady
+      ? {
+          kind: 'cast',
+          canPrompt: castInfo.sdkReady,
+          hasDevices: castInfo.hasDevices,
+          isConnecting: castInfo.isConnecting,
+          isConnected: castInfo.isConnected,
+          deviceName: castInfo.deviceName,
+        }
+      : airPlayInfo.supported
+      ? {
+          kind: 'airplay',
+          canPrompt: true,
+          hasDevices: airPlayInfo.available,
+          isConnecting: false,
+          isConnected: airPlayInfo.active,
+          deviceName: airPlayInfo.active ? 'AirPlay' : null,
+        }
+      : {
+          kind: 'none',
+          canPrompt: false,
+          hasDevices: false,
+          isConnecting: false,
+          isConnected: false,
+          deviceName: null,
+        };
+
+  const triggerCast = () => {
+    if (castInfo.sdkReady && castManagerRef.current) {
+      castManagerRef.current.requestSession();
+      return;
+    }
+    if (airPlayInfo.supported && engineRef.current) {
+      engineRef.current.promptAirPlay();
+    }
+  };
+
   return {
     currentTrack,
     isPlaying,
@@ -529,6 +709,7 @@ export function usePlayer() {
     activeStreamSource,
     playbackError,
     needsTapToPlay,
+    cast,
 
     // UI state toggles
     isFullPlayerOpen,
@@ -560,6 +741,7 @@ export function usePlayer() {
     removeFromQueue,
     clearQueue,
     toggleFavorite: toggleFav,
+    triggerCast,
     unlock: () => engineRef.current?.unlock(),
   };
 }

@@ -13,9 +13,12 @@ import {
   Disc3,
   AlertTriangle,
   Loader2,
+  Cast,
+  Airplay,
 } from 'lucide-react';
 import { Track, LyricsData, RepeatMode } from '../types';
 import { LyricsView } from './LyricsView';
+import { CastButton, CastUIState } from './CastButton';
 
 interface FullPlayerProps {
   currentTrack: Track;
@@ -32,6 +35,8 @@ interface FullPlayerProps {
   activeStreamSource?: 'youtube' | 'jiosaavn' | null;
   playbackError?: string | null;
   needsTapToPlay?: boolean;
+  cast?: CastUIState;
+  onCast?: () => void;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrevious: () => void;
@@ -64,6 +69,8 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   activeStreamSource = null,
   playbackError = null,
   needsTapToPlay = false,
+  cast,
+  onCast,
   onClose,
   onTogglePlay,
   onPrevious,
@@ -129,13 +136,16 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
             </button>
           </div>
 
-          <button
-            onClick={onToggleFavorite}
-            className="p-2.5 rounded-full text-white/60 hover:text-rose-400 hover:bg-white/10 active:scale-95 transition-all"
-            title="Toggle Favorite"
-          >
-            <Heart className={`w-6 h-6 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
-          </button>
+          <div className="flex items-center gap-1">
+            {cast && onCast && <CastButton cast={cast} onClick={onCast} size="md" />}
+            <button
+              onClick={onToggleFavorite}
+              className="p-2.5 rounded-full text-white/60 hover:text-rose-400 hover:bg-white/10 active:scale-95 transition-all"
+              title="Toggle Favorite"
+            >
+              <Heart className={`w-6 h-6 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -181,6 +191,26 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
           <p className="text-sm sm:text-base text-white/55 font-medium line-clamp-1">
             {currentTrack.artist}
           </p>
+          {cast?.isConnected && (
+            <div className="flex justify-center pt-0.5">
+              <button
+                type="button"
+                onClick={onCast}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 active:scale-95 transition-all"
+              >
+                {cast.kind === 'airplay' ? (
+                  <Airplay className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Cast className="w-3 h-3 shrink-0" />
+                )}
+                <span>
+                  {cast.kind === 'airplay'
+                    ? 'AirPlay Active'
+                    : `Casting to ${cast.deviceName || 'TV'}`}
+                </span>
+              </button>
+            </div>
+          )}
           {playbackError ? (
             <div className="flex justify-center pt-0.5">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-rose-300 border border-red-500/25 max-w-full truncate">
@@ -189,6 +219,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
               </span>
             </div>
           ) : (
+            !cast?.isConnected &&
             activeStreamSource && (
               <div className="flex justify-center pt-0.5">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide bg-emerald-500/10 text-emerald-300/90 border border-emerald-500/20">

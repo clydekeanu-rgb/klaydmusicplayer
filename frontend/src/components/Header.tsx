@@ -1,17 +1,22 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, X, Sliders } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { CastButton, CastUIState } from './CastButton';
 
 interface HeaderProps {
   onSearch: (query: string) => void;
   onOpenSettings: () => void;
   showSearchBar?: boolean;
+  cast?: CastUIState;
+  onCast?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   onSearch,
   onOpenSettings,
   showSearchBar = true,
+  cast,
+  onCast,
 }) => {
   const [query, setQuery] = useState('');
   const onSearchRef = useRef(onSearch);
@@ -77,6 +82,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Action Buttons */}
       <div className="flex items-center gap-2">
+        {cast && onCast && <CastButton cast={cast} onClick={onCast} size="md" />}
         <button
           onClick={onOpenSettings}
           title="Player Settings"

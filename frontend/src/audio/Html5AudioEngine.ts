@@ -20,6 +20,7 @@ export interface Html5AudioEvents {
   onError: (videoId: string, reason: string) => void;
   onAutoplayBlocked: (videoId: string, reason: string) => void;
   onDurationChange: (duration: number) => void;
+  onAirPlayStateChange?: (info: { supported: boolean; available: boolean; active: boolean }) => void;
 }
 
 function detectIsIOS(): boolean {
@@ -36,6 +37,7 @@ function createAudioElement(): HTMLAudioElement {
   (el as any).playsInline = true;
   el.setAttribute('playsinline', 'true');
   el.setAttribute('webkit-playsinline', 'true');
+  el.setAttribute('x-webkit-airplay', 'allow');
   // Intentionally omit crossOrigin='anonymous' because we do not route through Web Audio API;
   // keeping native decoding maximizes iOS AVPlayer / Android background playback compatibility.
   return el;
@@ -79,17 +81,56 @@ export class Html5AudioEngine {
   private retriedLoadId: number | null = null;
   private isActive = false;
   private readonly isIOS = detectIsIOS();
+  private airPlaySupported = false;
+  private airPlayAvailable = false;
+  private airPlayActive = false;
 
   constructor(events: Html5AudioEvents) {
     this.events = events;
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       this.audioA = createAudioElement();
       this.audioB = createAudioElement();
+      this.airPlaySupported =
+        typeof (this.audioA as any).webkitShowPlaybackTargetPicker === 'function';
       this.bindEvents('A', this.audioA);
       this.bindEvents('B', this.audioB);
       this.applyVolume(this.audioA, this.currentVolume);
       this.applyVolume(this.audioB, this.currentVolume);
+      this.emitAirPlayState();
     }
+  }
+
+  private emitAirPlayState(): void {
+    this.events.onAirPlayStateChange?.({
+      supported: this.airPlaySupported,
+      available: this.airPlayAvailable,
+      active: this.airPlayActive,
+    });
+  }
+
+  public getAirPlayState(): { supported: boolean; available: boolean; active: boolean } {
+    return {
+      supported: this.airPlaySupported,
+      available: this.airPlayAvailable,
+      active: this.airPlayActive,
+    };
+  }
+
+  public promptAirPlay(): boolean {
+    const active = this.getActiveElement();
+    if (!active) return false;
+    try {
+      if (typeof (active as any).webkitShowPlaybackTargetPicker === 'function') {
+        (active as any).webkitShowPlaybackTargetPicker();
+        return true;
+      }
+      const remote = (active as any).remote;
+      if (remote && typeof remote.prompt === 'function') {
+        remote.prompt().catch(() => {});
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   public updateEvents(events: Html5AudioEvents): void {
@@ -223,6 +264,20 @@ export class Html5AudioEngine {
       if (!videoId || !el.getAttribute('src')) return;
       this.retryOrFail(loadId, videoId, el);
     });
+
+    el.addEventListener('webkitplaybacktargetavailabilitychanged', (e: any) => {
+      const available = e?.availability === 'available';
+      if (channel === this.activeChannel || available) {
+        this.airPlayAvailable = available;
+        this.emitAirPlayState();
+      }
+    });
+
+    el.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
+      if (channel !== this.activeChannel) return;
+      this.airPlayActive = Boolean((el as any).webkitCurrentPlaybackTargetIsWireless);
+      this.emitAirPlayState();
+    });
   }
 
   private retryOrFail(loadId: number, videoId: string, el: HTMLAudioElement): void {
@@ -316,6 +371,7 @@ export class Html5AudioEngine {
       this.crossfadeDuration > 0 &&
       isVisible &&
       !this.isIOS &&
+      !this.airPlayActive &&
       isOldPlaying &&
       (otherChannel === 'A' || this.hasPlayedB);
 

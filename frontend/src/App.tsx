@@ -147,6 +147,8 @@ export function App() {
           setMobileTab('explore');
         }}
         onOpenSettings={() => player.setIsSettingsOpen(true)}
+        cast={player.cast}
+        onCast={player.triggerCast}
       />
 
       {/* Main Body Area: Sidebar + Content Grid + Drawers */}
@@ -500,6 +502,8 @@ export function App() {
         isLyricsOpen={player.isLyricsOpen}
         isQueueOpen={player.isQueueOpen}
         queueLength={player.queue.length}
+        cast={player.cast}
+        onCast={player.triggerCast}
         onTogglePlay={player.togglePlay}
         onPrevious={player.previousTrack}
         onNext={player.nextTrack}
@@ -536,6 +540,8 @@ export function App() {
           activeStreamSource={player.activeStreamSource}
           playbackError={player.playbackError}
           needsTapToPlay={player.needsTapToPlay}
+          cast={player.cast}
+          onCast={player.triggerCast}
           onClose={() => player.setIsFullPlayerOpen(false)}
           onTogglePlay={player.togglePlay}
           onPrevious={player.previousTrack}

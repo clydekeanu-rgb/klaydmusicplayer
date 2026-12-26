@@ -10,6 +10,7 @@ export interface PlayerEngineEvents {
   onError: (error: string) => void;
   onDurationChange?: (duration: number) => void;
   onAutoplayBlocked?: (reason: string) => void;
+  onAirPlayStateChange?: (info: { supported: boolean; available: boolean; active: boolean }) => void;
 }
 
 let engineInstance: PlayerEngine | null = null;
@@ -59,6 +60,9 @@ export class PlayerEngine {
         this.events.onPlayStateChange(false, false);
         this.events.onError(reason);
       },
+      onAirPlayStateChange: (info) => {
+        this.events.onAirPlayStateChange?.(info);
+      },
     });
   }
 
@@ -92,6 +96,14 @@ export class PlayerEngine {
   public unlock(): void {
     ensurePlaybackAudioSession();
     this.html5.unlock();
+  }
+
+  public getAirPlayState(): { supported: boolean; available: boolean; active: boolean } {
+    return this.html5.getAirPlayState();
+  }
+
+  public promptAirPlay(): boolean {
+    return this.html5.promptAirPlay();
   }
 
   public setCrossfadeDuration(seconds: number): void {
