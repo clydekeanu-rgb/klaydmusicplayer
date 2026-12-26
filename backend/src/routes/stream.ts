@@ -1,6 +1,7 @@
 import { jsonResponse, errorResponse, corsHeaders } from '../utils/cors';
 import {
   resolveAudioStream,
+  inspectAudioClients,
   invalidateAudioStreamCache,
   normalizeFormatPref,
   normalizeQualityPref,
@@ -89,6 +90,11 @@ export async function handleStream(
   }
 
   const reqUrl = new URL(request.url);
+  if (reqUrl.searchParams.get('debug') === '1') {
+    const clients = await inspectAudioClients(videoId, deps.clients);
+    return jsonResponse({ id: videoId, clients });
+  }
+
   const formatPref = normalizeFormatPref(reqUrl.searchParams.get('format'));
   const quality = normalizeQualityPref(reqUrl.searchParams.get('quality'));
   const forceRefresh = reqUrl.searchParams.get('refresh') === '1';

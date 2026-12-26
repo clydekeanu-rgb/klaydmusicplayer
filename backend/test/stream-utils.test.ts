@@ -254,3 +254,114 @@ test('handleStream builds HTTPS proxyUrl from forwarded headers and preserves qu
   const json = (await res.json()) as any;
   assert.equal(json.proxyUrl, 'https://stream.example.com/api/stream/vid-meta/audio?format=mp4&quality=medium');
 });
+
+test('resolveAudioStream falls back to muxed formats and deciphered cipher formats, and reports diagnostics when all fail', async () => {
+  await invalidateAudioStreamCache('vid-muxed', {}, 'mp4', 'high');
+  const muxedResolved = await resolveAudioStream(
+    'vid-muxed',
+    {},
+    {
+      clients: [
+        {
+          clientType: 'VISIONOS',
+          resolve: async () => ({
+            formats: [],
+            muxedFormats: [
+              { has_audio: true, has_video: true, mime_type: 'video/mp4', bitrate: 500000, itag: 18, url: 'https://g.test/muxed?expire=2000000000' },
+            ],
+            userAgent: 'VisionTestUA/1.0',
+          }),
+        },
+      ],
+    }
+  );
+  assert.equal(muxedResolved.itag, 18);
+  assert.equal(muxedResolved.clientType, 'VISIONOS');
+
+  await invalidateAudioStreamCache('vid-cipher', {}, 'mp4', 'high');
+  const cipherResolved = await resolveAudioStream(
+    'vid-cipher',
+    {},
+    {
+      clients: [
+        {
+          clientType: 'TV',
+          resolve: async () => ({
+            formats: [
+              {
+                has_audio: true,
+                has_video: false,
+                mime_type: 'audio/mp4',
+                bitrate: 128000,
+                itag: 140,
+                signature_cipher: 's=abc&url=https://g.test/cipher',
+                decipher: async () => 'https://g.test/deciphered?expire=2000000000',
+              },
+            ],
+            player: {},
+            userAgent: 'TvTestUA/1.0',
+          }),
+        },
+      ],
+    }
+  );
+  assert.equal(cipherResolved.url, 'https://g.test/deciphered?expire=2000000000');
+  assert.equal(cipherResolved.clientType, 'TV');
+
+  await invalidateAudioStreamCache('vid-none', {}, 'mp4', 'high');
+  await assert.rejects(
+    () =>
+      resolveAudioStream(
+        'vid-none',
+        {},
+        {
+          clients: [
+            {
+              clientType: 'VISIONOS',
+              resolve: async () => ({
+                formats: [],
+                playabilityStatus: 'OK',
+                hasHls: true,
+                userAgent: 'VisionTestUA/1.0',
+              }),
+            },
+            {
+              clientType: 'IOS',
+              resolve: async () => ({
+                formats: [{ has_audio: true, has_video: false, signature_cipher: 's=x' }],
+                playabilityStatus: 'OK',
+                userAgent: 'IosTestUA/20.0',
+              }),
+            },
+          ],
+        }
+      ),
+    /VISIONOS: OK \(0 direct, 0 cipher, 0 muxed, hls=yes\); IOS: OK \(0 direct, 1 cipher/
+  );
+});
+
+test('handleStream ?debug=1 returns per-client diagnostics without resolving URLs', async () => {
+  const res = await handleStream(
+    'vid-dbg',
+    new Request('http://127.0.0.1:8787/api/stream/vid-dbg?debug=1'),
+    {},
+    {
+      clients: [
+        {
+          clientType: 'VISIONOS',
+          resolve: async () => ({
+            formats: [],
+            playabilityStatus: 'OK',
+            hasHls: true,
+            userAgent: 'VisionTestUA/1.0',
+          }),
+        },
+      ],
+    }
+  );
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as any;
+  assert.equal(json.clients[0].clientType, 'VISIONOS');
+  assert.equal(json.clients[0].hasHls, true);
+});
+

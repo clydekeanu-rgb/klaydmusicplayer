@@ -181,7 +181,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
           <p className="text-sm sm:text-base text-white/55 font-medium line-clamp-1">
             {currentTrack.artist}
           </p>
-          {activeEngine === 'youtube' && (
+          {activeEngine === 'youtube' ? (
             <div className="flex justify-center pt-0.5">
               <span
                 title={engineFallbackReason || 'Using embedded YouTube playback'}
@@ -191,6 +191,15 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
                 Embed fallback &mdash; lock screen may pause
               </span>
             </div>
+          ) : (
+            engineFallbackReason && (
+              <div className="flex justify-center pt-0.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-rose-300 border border-red-500/25 max-w-full truncate">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{engineFallbackReason}</span>
+                </span>
+              </div>
+            )
           )}
           {needsTapToPlay && (
             <div className="flex justify-center pt-1">

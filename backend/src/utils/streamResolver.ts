@@ -1,19 +1,30 @@
-import { getYtIos, getYtAndroid, getClientUserAgent } from '../yt';
+import {
+  getYtVisionOs,
+  getYtIos,
+  getYtAndroidVr,
+  getYtAndroid,
+  getYtTv,
+  getClientUserAgent,
+} from '../yt';
 import { getCached, setCached, deleteCached } from './cache';
 import { WorkerEnv } from '../types';
 
 export type AudioFormatPref = 'mp4' | 'webm' | 'auto';
 export type AudioQualityPref = 'auto' | 'high' | 'medium';
+export type StreamClientType = 'VISIONOS' | 'IOS' | 'ANDROID_VR' | 'ANDROID' | 'TV';
 
 export interface AudioFormatLike {
   has_audio?: boolean;
   has_video?: boolean;
   url?: string;
+  signature_cipher?: string;
+  cipher?: string;
   mime_type?: string;
   bitrate?: number;
   itag?: number;
   audio_quality?: string;
   content_length?: number | string;
+  decipher?: (player?: any) => Promise<string>;
 }
 
 export interface ResolvedAudioStream {
@@ -26,16 +37,35 @@ export interface ResolvedAudioStream {
   durationSeconds?: number;
   contentLength?: number;
   userAgent: string;
-  clientType: 'IOS' | 'ANDROID';
+  clientType: StreamClientType;
+}
+
+export interface ClientResolveResult {
+  formats: AudioFormatLike[];
+  muxedFormats?: AudioFormatLike[];
+  durationSeconds?: number;
+  userAgent: string;
+  playabilityStatus?: string;
+  playabilityReason?: string;
+  hasHls?: boolean;
+  player?: any;
 }
 
 export interface StreamClientCandidate {
-  clientType: 'IOS' | 'ANDROID';
-  resolve: (videoId: string) => Promise<{
-    formats: AudioFormatLike[];
-    durationSeconds?: number;
-    userAgent: string;
-  }>;
+  clientType: StreamClientType;
+  resolve: (videoId: string) => Promise<ClientResolveResult>;
+}
+
+export interface ClientDiagnostic {
+  clientType: StreamClientType;
+  error?: string;
+  playabilityStatus?: string;
+  playabilityReason?: string;
+  adaptiveCount?: number;
+  directAudioCount?: number;
+  cipherAudioCount?: number;
+  muxedDirectCount?: number;
+  hasHls?: boolean;
 }
 
 const STREAM_CACHE_OPTIONS = { inMemoryOnly: true } as const;
@@ -100,15 +130,11 @@ export function parseExpireTtl(
   }
 }
 
-export function pickBestAudioFormat(
-  formats: AudioFormatLike[],
-  formatPref: AudioFormatPref = 'mp4',
-  quality: AudioQualityPref = 'high'
+function selectFromPool(
+  candidates: AudioFormatLike[],
+  formatPref: AudioFormatPref,
+  quality: AudioQualityPref
 ): AudioFormatLike | null {
-  const audioOnly = formats.filter((f) => f.has_audio && !f.has_video && Boolean(f.url));
-  const candidates =
-    audioOnly.length > 0 ? audioOnly : formats.filter((f) => f.has_audio && Boolean(f.url));
-
   if (candidates.length === 0) return null;
 
   const mp4Formats = candidates.filter((f) => (f.mime_type || '').toLowerCase().includes('audio/mp4'));
@@ -126,6 +152,49 @@ export function pickBestAudioFormat(
     return sorted[Math.min(1, sorted.length - 1)];
   }
   return sorted[0] || null;
+}
+
+export function pickBestAudioFormat(
+  formats: AudioFormatLike[],
+  formatPref: AudioFormatPref = 'mp4',
+  quality: AudioQualityPref = 'high',
+  allowCipher = false
+): AudioFormatLike | null {
+  const usable = formats.filter((f) =>
+    allowCipher ? Boolean(f.url || f.signature_cipher || f.cipher) : Boolean(f.url)
+  );
+  const audioOnly = usable.filter((f) => f.has_audio && !f.has_video);
+  const candidates = audioOnly.length > 0 ? audioOnly : usable.filter((f) => f.has_audio);
+  return selectFromPool(candidates, formatPref, quality);
+}
+
+function buildClientDiagnostic(
+  clientType: StreamClientType,
+  info: ClientResolveResult
+): ClientDiagnostic {
+  const adaptive = info.formats || [];
+  const muxed = info.muxedFormats || [];
+  return {
+    clientType,
+    playabilityStatus: info.playabilityStatus,
+    playabilityReason: info.playabilityReason,
+    adaptiveCount: adaptive.length,
+    directAudioCount: adaptive.filter((f) => f.has_audio && Boolean(f.url)).length,
+    cipherAudioCount: adaptive.filter(
+      (f) => f.has_audio && !f.url && Boolean(f.signature_cipher || f.cipher)
+    ).length,
+    muxedDirectCount: muxed.filter((f) => f.has_audio && Boolean(f.url)).length,
+    hasHls: Boolean(info.hasHls),
+  };
+}
+
+function formatDiagnosticSummary(diagnostics: ClientDiagnostic[]): string {
+  return diagnostics
+    .map((d) => {
+      if (d.error) return `${d.clientType}: ${d.error}`;
+      return `${d.clientType}: ${d.playabilityStatus || 'UNKNOWN'} (${d.directAudioCount || 0} direct, ${d.cipherAudioCount || 0} cipher, ${d.muxedDirectCount || 0} muxed, hls=${d.hasHls ? 'yes' : 'no'})`;
+    })
+    .join('; ');
 }
 
 function streamCacheKey(
@@ -207,33 +276,57 @@ export async function invalidateAudioStreamCache(
   }
 }
 
+function makeInnertubeCandidate(
+  clientType: StreamClientType,
+  getClient: () => Promise<any>
+): StreamClientCandidate {
+  return {
+    clientType,
+    resolve: async (videoId: string): Promise<ClientResolveResult> => {
+      const yt = await getClient();
+      const info = await yt.getBasicInfo(videoId);
+      return {
+        formats: (info.streaming_data?.adaptive_formats || []) as AudioFormatLike[],
+        muxedFormats: (info.streaming_data?.formats || []) as AudioFormatLike[],
+        durationSeconds: info.basic_info?.duration,
+        userAgent: getClientUserAgent(yt),
+        playabilityStatus: info.playability_status?.status,
+        playabilityReason: info.playability_status?.reason,
+        hasHls: Boolean(info.streaming_data?.hls_manifest_url),
+        player: yt.session?.player,
+      };
+    },
+  };
+}
+
 function defaultClientCandidates(): StreamClientCandidate[] {
   return [
-    {
-      clientType: 'IOS',
-      resolve: async (videoId: string) => {
-        const yt = await getYtIos();
-        const info = await yt.getBasicInfo(videoId);
-        return {
-          formats: (info.streaming_data?.adaptive_formats || []) as AudioFormatLike[],
-          durationSeconds: info.basic_info?.duration,
-          userAgent: getClientUserAgent(yt),
-        };
-      },
-    },
-    {
-      clientType: 'ANDROID',
-      resolve: async (videoId: string) => {
-        const yt = await getYtAndroid();
-        const info = await yt.getBasicInfo(videoId);
-        return {
-          formats: (info.streaming_data?.adaptive_formats || []) as AudioFormatLike[],
-          durationSeconds: info.basic_info?.duration,
-          userAgent: getClientUserAgent(yt),
-        };
-      },
-    },
+    makeInnertubeCandidate('VISIONOS', getYtVisionOs),
+    makeInnertubeCandidate('IOS', getYtIos),
+    makeInnertubeCandidate('ANDROID_VR', getYtAndroidVr),
+    makeInnertubeCandidate('ANDROID', getYtAndroid),
+    makeInnertubeCandidate('TV', getYtTv),
   ];
+}
+
+export async function inspectAudioClients(
+  videoId: string,
+  clients?: StreamClientCandidate[]
+): Promise<ClientDiagnostic[]> {
+  const candidates = clients || defaultClientCandidates();
+  const results: ClientDiagnostic[] = [];
+  for (const candidate of candidates) {
+    try {
+      const info = await candidate.resolve(videoId);
+      results.push(buildClientDiagnostic(candidate.clientType, info));
+    } catch (err: any) {
+      results.push({
+        clientType: candidate.clientType,
+        error: err?.message || String(err),
+      });
+    }
+  }
+  return results;
 }
 
 export interface ResolveStreamOptions {
@@ -259,14 +352,43 @@ export async function resolveAudioStream(
   }
 
   const clients = options.clients || defaultClientCandidates();
-  let lastError: unknown = null;
+  const diagnostics: ClientDiagnostic[] = [];
 
   for (const candidate of clients) {
     try {
       const info = await candidate.resolve(videoId);
-      const best = pickBestAudioFormat(info.formats, formatPref, quality);
-      if (!best || !best.url) {
-        lastError = new Error(`No playable direct audio format returned by ${candidate.clientType}`);
+      diagnostics.push(buildClientDiagnostic(candidate.clientType, info));
+
+      // 1. Prefer direct URLs from adaptive_formats
+      let best = pickBestAudioFormat(info.formats, formatPref, quality, false);
+      let resolvedUrl = best?.url;
+
+      // 2. Fallback to direct progressive muxed formats if adaptive had none
+      if (!resolvedUrl && info.muxedFormats && info.muxedFormats.length > 0) {
+        const muxed = pickBestAudioFormat(info.muxedFormats, formatPref, quality, false);
+        if (muxed?.url) {
+          best = muxed;
+          resolvedUrl = muxed.url;
+        }
+      }
+
+      // 3. Fallback to deciphering ciphered adaptive formats (if player eval is available)
+      if (!resolvedUrl) {
+        const cipherCandidate = pickBestAudioFormat(info.formats, formatPref, quality, true);
+        if (cipherCandidate && typeof cipherCandidate.decipher === 'function' && info.player) {
+          try {
+            const deciphered = await cipherCandidate.decipher(info.player);
+            if (deciphered) {
+              best = cipherCandidate;
+              resolvedUrl = deciphered;
+            }
+          } catch {
+            // Ignore decipher failure on runtimes without JS eval support (e.g. strict CF Workers)
+          }
+        }
+      }
+
+      if (!best || !resolvedUrl) {
         continue;
       }
 
@@ -281,7 +403,7 @@ export async function resolveAudioStream(
 
       const resolved: ResolvedAudioStream = {
         id: videoId,
-        url: best.url,
+        url: resolvedUrl,
         mimeType: normalizeAudioContentType(best.mime_type, 'audio/mp4'),
         bitrate: best.bitrate || 128000,
         itag: best.itag || 0,
@@ -292,15 +414,16 @@ export async function resolveAudioStream(
         clientType: candidate.clientType,
       };
 
-      const ttlSeconds = parseExpireTtl(best.url);
+      const ttlSeconds = parseExpireTtl(resolvedUrl);
       await writeStreamCache(env, key, resolved, ttlSeconds);
       return resolved;
-    } catch (err) {
-      lastError = err;
+    } catch (err: any) {
+      diagnostics.push({
+        clientType: candidate.clientType,
+        error: err?.message || String(err),
+      });
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(String(lastError || 'No playable audio formats found for this video'));
+  throw new Error(`No playable direct audio format (${formatDiagnosticSummary(diagnostics)})`);
 }
