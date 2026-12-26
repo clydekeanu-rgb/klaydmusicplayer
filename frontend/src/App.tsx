@@ -530,6 +530,7 @@ export function App() {
         <FullPlayer
           currentTrack={player.currentTrack}
           isPlaying={player.isPlaying}
+          isBuffering={player.isBuffering}
           currentTime={player.currentTime}
           duration={player.duration}
           volume={player.settings.volume}
@@ -538,6 +539,9 @@ export function App() {
           isFav={player.isFav}
           lyrics={player.lyrics}
           isLyricsLoading={player.isLyricsLoading}
+          activeEngine={player.activeEngine}
+          engineFallbackReason={player.engineFallbackReason}
+          needsTapToPlay={player.needsTapToPlay}
           onClose={() => player.setIsFullPlayerOpen(false)}
           onTogglePlay={player.togglePlay}
           onPrevious={player.previousTrack}
@@ -556,9 +560,7 @@ export function App() {
         isOpen={player.isSettingsOpen}
         onClose={() => player.setIsSettingsOpen(false)}
         onUpdateSettings={(newSettings) => {
-          if (newSettings.crossfadeDuration !== undefined) {
-            player.setCrossfadeDuration(newSettings.crossfadeDuration);
-          }
+          player.updateSettings(newSettings);
         }}
       />
     </div>

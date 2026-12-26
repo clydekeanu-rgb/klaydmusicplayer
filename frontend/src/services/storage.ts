@@ -115,17 +115,46 @@ export async function isFavorite(trackId: string): Promise<boolean> {
 
 const SETTINGS_KEY = 'ytm_player_settings';
 
+export const DEFAULT_SETTINGS: PlayerSettings = {
+  crossfadeDuration: 4,
+  audioQuality: 'high',
+  volume: 0.85,
+  autoQueueRadio: true,
+  playbackEngine: 'auto',
+};
+
 export function getSavedSettings(): PlayerSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          crossfadeDuration:
+            typeof parsed.crossfadeDuration === 'number' && Number.isFinite(parsed.crossfadeDuration)
+              ? Math.max(0, Math.min(12, parsed.crossfadeDuration))
+              : DEFAULT_SETTINGS.crossfadeDuration,
+          volume:
+            typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+              ? Math.max(0, Math.min(1, parsed.volume))
+              : DEFAULT_SETTINGS.volume,
+          audioQuality: ['auto', 'high', 'medium'].includes(parsed.audioQuality)
+            ? parsed.audioQuality
+            : DEFAULT_SETTINGS.audioQuality,
+          playbackEngine: ['auto', 'html5', 'youtube'].includes(parsed.playbackEngine)
+            ? parsed.playbackEngine
+            : DEFAULT_SETTINGS.playbackEngine,
+          autoQueueRadio:
+            typeof parsed.autoQueueRadio === 'boolean'
+              ? parsed.autoQueueRadio
+              : DEFAULT_SETTINGS.autoQueueRadio,
+        };
+      }
+    }
   } catch {}
-  return {
-    crossfadeDuration: 4,
-    audioQuality: 'high',
-    volume: 0.85,
-    autoQueueRadio: true,
-  };
+  return { ...DEFAULT_SETTINGS };
 }
 
 export function saveSettings(settings: PlayerSettings): void {

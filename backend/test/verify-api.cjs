@@ -63,9 +63,38 @@ async function run() {
     proxyUrl: stream?.proxyUrl
   });
 
-  // 5. Audio Proxy with Range header
+  // 5. Audio Proxy HEAD & Range probes (Safari sends bytes=0-1 first)
+  console.log(`\n--- Testing HEAD /api/stream/${testVideoId}/audio?format=mp4 ---`);
+  const headRes = await fetch(`${base}/api/stream/${testVideoId}/audio?format=mp4`, { method: 'HEAD' });
+  const headInfo = {
+    status: headRes.status,
+    contentType: headRes.headers.get('content-type'),
+    acceptRanges: headRes.headers.get('accept-ranges'),
+    contentLength: headRes.headers.get('content-length'),
+  };
+  console.log('HEAD response:', headInfo);
+  if (!headRes.ok || headInfo.acceptRanges !== 'bytes') {
+    throw new Error(`HEAD audio proxy failed: ${JSON.stringify(headInfo)}`);
+  }
+
+  console.log(`\n--- Testing /api/stream/${testVideoId}/audio (Safari probe Range: bytes=0-1) ---`);
+  const probeRes = await fetch(`${base}/api/stream/${testVideoId}/audio?format=mp4`, {
+    headers: { Range: 'bytes=0-1' },
+  });
+  const probeInfo = {
+    status: probeRes.status,
+    contentType: probeRes.headers.get('content-type'),
+    contentRange: probeRes.headers.get('content-range'),
+    acceptRanges: probeRes.headers.get('accept-ranges'),
+  };
+  await probeRes.body?.cancel();
+  console.log('Safari probe response:', probeInfo);
+  if (probeRes.status !== 206 || !(probeInfo.contentType || '').startsWith('audio/')) {
+    throw new Error(`Expected 206 audio/* for Safari probe, got ${JSON.stringify(probeInfo)}`);
+  }
+
   console.log(`\n--- Testing /api/stream/${testVideoId}/audio (Range: bytes=0-2048) ---`);
-  const audio = await testEndpoint(`${base}/api/stream/${testVideoId}/audio`, {
+  const audio = await testEndpoint(`${base}/api/stream/${testVideoId}/audio?format=mp4`, {
     Range: 'bytes=0-2048'
   });
   console.log('Audio proxy response:', audio);

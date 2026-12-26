@@ -5,11 +5,19 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+export interface CacheOptions {
+  inMemoryOnly?: boolean;
+}
+
 const inMemoryCache = new Map<string, CacheEntry<unknown>>();
 
-export async function getCached<T>(env: WorkerEnv, key: string): Promise<T | null> {
-  // Check KV first if bound
-  if (env.MUSIC_CACHE) {
+export async function getCached<T>(
+  env: WorkerEnv,
+  key: string,
+  options?: CacheOptions
+): Promise<T | null> {
+  // Check KV first if bound and not restricted to in-memory
+  if (!options?.inMemoryOnly && env.MUSIC_CACHE) {
     try {
       const val = await env.MUSIC_CACHE.get(key, 'json');
       if (val) return val as T;
@@ -34,10 +42,11 @@ export async function setCached<T>(
   env: WorkerEnv,
   key: string,
   data: T,
-  ttlSeconds = 900 // 15 minutes default
+  ttlSeconds = 900, // 15 minutes default
+  options?: CacheOptions
 ): Promise<void> {
-  // Write to KV if bound
-  if (env.MUSIC_CACHE) {
+  // Write to KV if bound and not restricted to in-memory
+  if (!options?.inMemoryOnly && env.MUSIC_CACHE) {
     try {
       await env.MUSIC_CACHE.put(key, JSON.stringify(data), {
         expirationTtl: Math.max(60, ttlSeconds),
@@ -58,6 +67,21 @@ export async function setCached<T>(
     const now = Date.now();
     for (const [k, v] of inMemoryCache.entries()) {
       if (now >= v.expiresAt) inMemoryCache.delete(k);
+    }
+  }
+}
+
+export async function deleteCached(
+  env: WorkerEnv,
+  key: string,
+  options?: CacheOptions
+): Promise<void> {
+  inMemoryCache.delete(key);
+  if (!options?.inMemoryOnly && env.MUSIC_CACHE && typeof env.MUSIC_CACHE.delete === 'function') {
+    try {
+      await env.MUSIC_CACHE.delete(key);
+    } catch {
+      // ignore KV delete errors
     }
   }
 }

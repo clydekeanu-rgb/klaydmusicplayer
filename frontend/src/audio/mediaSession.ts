@@ -1,101 +1,165 @@
 import { Track } from '../types';
 
-// Minimal silent WAV data URI to keep the mobile OS audio session alive in background
-const SILENT_AUDIO_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+let lastPositionUpdateMs = 0;
+const POSITION_UPDATE_INTERVAL_MS = 1000;
 
-let silentAudio: HTMLAudioElement | null = null;
-
-function getSilentAudio(): HTMLAudioElement | null {
-  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
-  if (!silentAudio) {
-    try {
-      silentAudio = new Audio(SILENT_AUDIO_URI);
-      silentAudio.loop = true;
-      (silentAudio as any).playsInline = true;
-      silentAudio.volume = 0.01;
-    } catch {
-      silentAudio = null;
+/**
+ * Hints iOS Safari / WebKit (16.4+ / iOS 17+) to use the 'playback' audio session
+ * so audio plays through the Ring/Silent switch and stays eligible for background playback.
+ */
+export function ensurePlaybackAudioSession(forceCycle = false): void {
+  if (typeof navigator === 'undefined') return;
+  const session = (navigator as any).audioSession;
+  if (!session) return;
+  try {
+    if (forceCycle && session.type === 'playback') {
+      session.type = 'ambient';
     }
+    if (session.type !== 'playback') {
+      session.type = 'playback';
+    }
+  } catch {
+    // Ignore on browsers exposing read-only or unsupported audioSession
   }
-  return silentAudio;
 }
 
-export function syncAudioSession(playing: boolean): void {
-  const audio = getSilentAudio();
-  if (!audio) return;
+function inferImageMimeType(url: string): string | undefined {
+  const clean = url.split('?')[0].split('#')[0].toLowerCase();
+  if (clean.endsWith('.png')) return 'image/png';
+  if (clean.endsWith('.webp')) return 'image/webp';
+  if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+  // Omit type when unknown (e.g., lh3.googleusercontent.com sizing URLs) so the OS sniffs format
+  return undefined;
+}
+
+function safeSetActionHandler(
+  action: MediaSessionAction,
+  handler: MediaSessionActionHandler | null
+): void {
   try {
-    if (playing) {
-      audio.play().catch(() => {});
-    } else {
-      audio.pause();
-    }
-  } catch {}
+    navigator.mediaSession.setActionHandler(action, handler);
+  } catch {
+    // Some Safari/Android versions throw on unsupported action names
+  }
+}
+
+export interface MediaSessionHandlers {
+  onPlay: () => void;
+  onPause: () => void;
+  onStop?: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
+  onSeek: (details: MediaSessionActionDetails) => void;
+  onSeekBackward?: (offsetSeconds: number) => void;
+  onSeekForward?: (offsetSeconds: number) => void;
 }
 
 export function updateMediaSession(
   track: Track | null,
-  handlers: {
-    onPlay: () => void;
-    onPause: () => void;
-    onPrevious: () => void;
-    onNext: () => void;
-    onSeek: (details: MediaSessionActionDetails) => void;
-  }
+  handlers: MediaSessionHandlers
 ): void {
-  if (!('mediaSession' in navigator)) return;
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
   if (!track) {
     navigator.mediaSession.metadata = null;
-    syncAudioSession(false);
+    lastPositionUpdateMs = 0;
+    safeSetActionHandler('play', null);
+    safeSetActionHandler('pause', null);
+    safeSetActionHandler('stop', null);
+    safeSetActionHandler('previoustrack', null);
+    safeSetActionHandler('nexttrack', null);
+    safeSetActionHandler('seekto', null);
+    safeSetActionHandler('seekbackward', null);
+    safeSetActionHandler('seekforward', null);
     return;
   }
 
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: track.title,
-    artist: track.artist,
-    album: track.album || 'YouTube Music',
-    artwork: [
-      { src: track.thumbnail, sizes: '96x96', type: 'image/jpeg' },
-      { src: track.thumbnail, sizes: '128x128', type: 'image/jpeg' },
-      { src: track.thumbnail, sizes: '192x192', type: 'image/jpeg' },
-      { src: track.thumbnail, sizes: '256x256', type: 'image/jpeg' },
-      { src: track.thumbnail, sizes: '512x512', type: 'image/jpeg' },
-    ],
-  });
+  const mimeType = track.thumbnail ? inferImageMimeType(track.thumbnail) : undefined;
+  const artwork: MediaImage[] = track.thumbnail
+    ? [
+        { src: track.thumbnail, sizes: '96x96', ...(mimeType ? { type: mimeType } : {}) },
+        { src: track.thumbnail, sizes: '128x128', ...(mimeType ? { type: mimeType } : {}) },
+        { src: track.thumbnail, sizes: '192x192', ...(mimeType ? { type: mimeType } : {}) },
+        { src: track.thumbnail, sizes: '256x256', ...(mimeType ? { type: mimeType } : {}) },
+        { src: track.thumbnail, sizes: '512x512', ...(mimeType ? { type: mimeType } : {}) },
+      ]
+    : [];
 
-  navigator.mediaSession.setActionHandler('play', () => {
-    syncAudioSession(true);
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title,
+      artist: track.artist,
+      album: track.album || 'klyd',
+      artwork,
+    });
+  } catch {
+    // Ignore metadata errors on older browsers
+  }
+
+  lastPositionUpdateMs = 0;
+
+  safeSetActionHandler('play', () => {
+    ensurePlaybackAudioSession();
     handlers.onPlay();
   });
-  navigator.mediaSession.setActionHandler('pause', () => {
-    syncAudioSession(false);
-    handlers.onPause();
+  safeSetActionHandler('pause', handlers.onPause);
+  safeSetActionHandler('stop', handlers.onStop || handlers.onPause);
+  safeSetActionHandler('previoustrack', handlers.onPrevious);
+  safeSetActionHandler('nexttrack', handlers.onNext);
+  safeSetActionHandler('seekto', handlers.onSeek);
+  safeSetActionHandler('seekbackward', (details) => {
+    const offset = details.seekOffset && details.seekOffset > 0 ? details.seekOffset : 10;
+    if (handlers.onSeekBackward) {
+      handlers.onSeekBackward(offset);
+    }
   });
-  navigator.mediaSession.setActionHandler('previoustrack', handlers.onPrevious);
-  navigator.mediaSession.setActionHandler('nexttrack', handlers.onNext);
-  navigator.mediaSession.setActionHandler('seekto', handlers.onSeek);
+  safeSetActionHandler('seekforward', (details) => {
+    const offset = details.seekOffset && details.seekOffset > 0 ? details.seekOffset : 10;
+    if (handlers.onSeekForward) {
+      handlers.onSeekForward(offset);
+    }
+  });
 }
 
 export function updatePlaybackState(state: 'playing' | 'paused' | 'none'): void {
-  if ('mediaSession' in navigator) {
-    navigator.mediaSession.playbackState = state;
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.playbackState = state;
+    } catch {
+      // ignore
+    }
   }
-  syncAudioSession(state === 'playing');
+  if (state === 'playing') {
+    ensurePlaybackAudioSession();
+  }
 }
 
-export function updatePositionState(duration: number, playbackRate = 1, position = 0): void {
-  if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
-    if (duration > 0 && position <= duration) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration,
-          playbackRate,
-          position,
-        });
-      } catch (e) {
-        // ignore position out of bounds
-      }
-    }
+export function updatePositionState(
+  duration: number,
+  playbackRate = 1,
+  position = 0,
+  force = false
+): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  if (typeof navigator.mediaSession.setPositionState !== 'function') return;
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position)) return;
+
+  const now = Date.now();
+  if (!force && now - lastPositionUpdateMs < POSITION_UPDATE_INTERVAL_MS) {
+    return;
+  }
+
+  const clampedPosition = Math.min(Math.max(0, position), duration);
+  const safeRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+
+  try {
+    navigator.mediaSession.setPositionState({
+      duration,
+      playbackRate: safeRate,
+      position: clampedPosition,
+    });
+    lastPositionUpdateMs = now;
+  } catch {
+    // Ignore out-of-bounds position errors on WebKit/Chromium
   }
 }

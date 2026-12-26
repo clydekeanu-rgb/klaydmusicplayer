@@ -29,9 +29,23 @@ export interface LyricsData {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type PlaybackEngineMode = 'auto' | 'html5' | 'youtube';
+
+export interface StreamInfo {
+  id: string;
+  streamUrl?: string;
+  proxyUrl: string;
+  mimeType: string;
+  bitrate: number;
+  itag?: number;
+  audioQuality?: string;
+  durationSeconds?: number;
+}
+
 export interface PlayerSettings {
   crossfadeDuration: number; // in seconds (0 to 12)
   audioQuality: 'auto' | 'high' | 'medium';
   volume: number; // 0 to 1
   autoQueueRadio: boolean;
+  playbackEngine: PlaybackEngineMode;
 }

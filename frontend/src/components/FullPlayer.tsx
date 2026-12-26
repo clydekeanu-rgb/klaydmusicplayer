@@ -11,6 +11,8 @@ import {
   Heart,
   Mic2,
   Disc3,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { Track, LyricsData, RepeatMode } from '../types';
 import { LyricsView } from './LyricsView';
@@ -18,6 +20,7 @@ import { LyricsView } from './LyricsView';
 interface FullPlayerProps {
   currentTrack: Track;
   isPlaying: boolean;
+  isBuffering?: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -26,6 +29,9 @@ interface FullPlayerProps {
   isFav: boolean;
   lyrics: LyricsData | null;
   isLyricsLoading: boolean;
+  activeEngine?: 'html5' | 'youtube';
+  engineFallbackReason?: string | null;
+  needsTapToPlay?: boolean;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrevious: () => void;
@@ -47,6 +53,7 @@ function formatTime(seconds: number): string {
 export const FullPlayer: React.FC<FullPlayerProps> = ({
   currentTrack,
   isPlaying,
+  isBuffering = false,
   currentTime,
   duration,
   isShuffle,
@@ -54,6 +61,9 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   isFav,
   lyrics,
   isLyricsLoading,
+  activeEngine = 'html5',
+  engineFallbackReason = null,
+  needsTapToPlay = false,
   onClose,
   onTogglePlay,
   onPrevious,
@@ -164,13 +174,38 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
       {/* Bottom Controls Area */}
       <div className="max-w-xl w-full mx-auto space-y-4 z-10">
         {/* Track Title & Artist */}
-        <div className="text-center px-4 space-y-1">
+        <div className="text-center px-4 space-y-1.5">
           <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight line-clamp-1">
             {currentTrack.title}
           </h2>
           <p className="text-sm sm:text-base text-white/55 font-medium line-clamp-1">
             {currentTrack.artist}
           </p>
+          {activeEngine === 'youtube' && (
+            <div className="flex justify-center pt-0.5">
+              <span
+                title={engineFallbackReason || 'Using embedded YouTube playback'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                Embed fallback &mdash; lock screen may pause
+              </span>
+            </div>
+          )}
+          {needsTapToPlay && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 active:scale-95 transition-all"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                {activeEngine === 'youtube'
+                  ? 'Tap to resume in embed mode'
+                  : 'Tap to start background audio'}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Scrubber */}
@@ -179,7 +214,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
             onClick={(e) => {
               if (duration <= 0) return;
               const rect = e.currentTarget.getBoundingClientRect();
-              const pos = (e.clientX - rect.left) / rect.width;
+              const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
               onSeek(pos * duration);
             }}
             className="py-2 cursor-pointer group"
@@ -219,7 +254,9 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
             onClick={onTogglePlay}
             className="w-16 h-16 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-90 transition-all shadow-xl shadow-white/20"
           >
-            {isPlaying ? (
+            {isBuffering && !isPlaying ? (
+              <Loader2 className="w-7 h-7 animate-spin text-black" />
+            ) : isPlaying ? (
               <Pause className="w-7 h-7 fill-current" />
             ) : (
               <Play className="w-7 h-7 fill-current ml-1" />
