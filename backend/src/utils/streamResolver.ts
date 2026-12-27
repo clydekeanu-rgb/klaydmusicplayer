@@ -8,7 +8,15 @@ import {
   getClientUserAgent,
 } from '../yt';
 import { getCached, setCached, deleteCached } from './cache';
-import { resolveJioSaavnStream, SaavnStreamMatch, TrackMatchTarget } from './jiosaavn';
+import {
+  isSaavnTrackId,
+  resolveJioSaavnStream,
+  resolveJioSaavnStreamById,
+  SaavnStreamMatch,
+  stripSaavnPrefix,
+  TrackMatchTarget,
+  withTimeout,
+} from './jiosaavn';
 import { TrackItem, WorkerEnv } from '../types';
 
 export type AudioFormatPref = 'mp4' | 'webm' | 'auto';
@@ -394,8 +402,8 @@ async function resolveTrackHints(
   }
 
   try {
-    const yt = await getYtMusic(env.YT_COOKIE);
-    const info = await yt.getBasicInfo(videoId);
+    const yt = await withTimeout(getYtMusic(env.YT_COOKIE), 4000, 'YouTube hints init');
+    const info = await withTimeout(yt.getBasicInfo(videoId), 4000, 'YouTube hints');
     const title = info.basic_info?.title;
     if (!title) return null;
     return {
@@ -417,11 +425,36 @@ export async function inspectAudioClients(
     saavnResolver?: (target: TrackMatchTarget) => Promise<SaavnStreamMatch | null>;
   } = {}
 ): Promise<{ clients: ClientDiagnostic[]; jiosaavnPreview: Record<string, unknown> | null }> {
+  if (isSaavnTrackId(videoId)) {
+    let jiosaavnPreview: Record<string, unknown> | null = null;
+    try {
+      const match = await resolveJioSaavnStreamById(stripSaavnPrefix(videoId));
+      jiosaavnPreview = match
+        ? {
+            found: true,
+            directId: true,
+            matchedTitle: match.matchedTitle,
+            matchedArtist: match.matchedArtist,
+            kbps: match.kbps,
+            mimeType: match.mimeType,
+            durationSeconds: match.durationSeconds,
+          }
+        : { found: false, directId: true };
+    } catch (err: any) {
+      jiosaavnPreview = { found: false, directId: true, error: err?.message || String(err) };
+    }
+    return { clients: [], jiosaavnPreview };
+  }
+
   const candidates = options.clients || defaultClientCandidates(env);
   const results: ClientDiagnostic[] = [];
   for (const candidate of candidates) {
     try {
-      const info = await candidate.resolve(videoId);
+      const info = await withTimeout(
+        candidate.resolve(videoId),
+        5000,
+        `${candidate.clientType} resolve`
+      );
       results.push(buildClientDiagnostic(candidate.clientType, info));
     } catch (err: any) {
       results.push({
@@ -484,7 +517,11 @@ async function tryResolveYouTube(
 
   for (const candidate of candidates) {
     try {
-      const info = await candidate.resolve(videoId);
+      const info = await withTimeout(
+        candidate.resolve(videoId),
+        5000,
+        `${candidate.clientType} resolve`
+      );
       const diag = buildClientDiagnostic(candidate.clientType, info);
       diagnostics.push(diag);
 
@@ -571,6 +608,27 @@ async function tryResolveYouTube(
   return { stream: null, summary };
 }
 
+function saavnMatchToResolved(
+  videoId: string,
+  match: SaavnStreamMatch,
+  fallbackDuration?: number
+): ResolvedAudioStream {
+  return {
+    id: videoId,
+    url: match.url,
+    mimeType: match.mimeType,
+    bitrate: match.bitrate,
+    itag: 0,
+    audioQuality: match.kbps && match.kbps >= 256 ? 'AUDIO_QUALITY_HIGH' : 'AUDIO_QUALITY_MEDIUM',
+    durationSeconds: match.durationSeconds ?? fallbackDuration,
+    userAgent: '',
+    clientType: 'JIOSAAVN',
+    source: 'jiosaavn',
+    matchedTitle: match.matchedTitle,
+    matchedArtist: match.matchedArtist,
+  };
+}
+
 async function tryResolveJioSaavn(
   videoId: string,
   env: WorkerEnv,
@@ -584,27 +642,21 @@ async function tryResolveJioSaavn(
     if (cached) return cached;
   }
 
+  if (isSaavnTrackId(videoId)) {
+    const match = await resolveJioSaavnStreamById(stripSaavnPrefix(videoId));
+    if (!match) return null;
+    const resolved = saavnMatchToResolved(videoId, match, hints?.durationSeconds);
+    await writeStreamCache(env, key, resolved, SAAVN_TTL_SECONDS);
+    return resolved;
+  }
+
   const target = await resolveTrackHints(videoId, env, hints);
   if (!target) return null;
 
   const match = await (saavnResolver || resolveJioSaavnStream)(target);
   if (!match) return null;
 
-  const resolved: ResolvedAudioStream = {
-    id: videoId,
-    url: match.url,
-    mimeType: match.mimeType,
-    bitrate: match.bitrate,
-    itag: 0,
-    audioQuality: match.kbps && match.kbps >= 256 ? 'AUDIO_QUALITY_HIGH' : 'AUDIO_QUALITY_MEDIUM',
-    durationSeconds: match.durationSeconds ?? target.durationSeconds,
-    userAgent: '',
-    clientType: 'JIOSAAVN',
-    source: 'jiosaavn',
-    matchedTitle: match.matchedTitle,
-    matchedArtist: match.matchedArtist,
-  };
-
+  const resolved = saavnMatchToResolved(videoId, match, target.durationSeconds);
   await writeStreamCache(env, key, resolved, SAAVN_TTL_SECONDS);
   return resolved;
 }
@@ -623,6 +675,16 @@ export async function resolveAudioStream(
   if (!forceRefresh) {
     const cached = await readStreamCache(env, key);
     if (cached) return cached;
+  }
+
+  // Tracks sourced from JioSaavn search resolve directly by ID with zero YouTube latency
+  if (isSaavnTrackId(videoId)) {
+    const saavn = await tryResolveJioSaavn(videoId, env, forceRefresh, options.hints, options.saavnResolver);
+    if (saavn) {
+      await writeStreamCache(env, key, saavn, SAAVN_TTL_SECONDS);
+      return saavn;
+    }
+    throw new Error(`No playable JioSaavn stream found for ${videoId}`);
   }
 
   if (sourceMode === 'fallback-first') {

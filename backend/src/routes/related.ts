@@ -1,7 +1,16 @@
 import { getYtMusic } from '../yt';
 import { jsonResponse, errorResponse } from '../utils/cors';
 import { getCached, setCached } from '../utils/cache';
+import {
+  getJioSaavnRelatedTracks,
+  isSaavnTrackId,
+  stripSaavnPrefix,
+  upgradeThumbnailUrl,
+  withTimeout,
+} from '../utils/jiosaavn';
 import { TrackItem, WorkerEnv } from '../types';
+
+const YT_RELATED_TIMEOUT_MS = 4500;
 
 export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Response> {
   if (!videoId) {
@@ -14,9 +23,24 @@ export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Re
     return jsonResponse({ results: cached, cached: true });
   }
 
+  if (isSaavnTrackId(videoId)) {
+    try {
+      const tracks = await getJioSaavnRelatedTracks(stripSaavnPrefix(videoId));
+      await setCached(env, cacheKey, tracks, 1800);
+      return jsonResponse({ results: tracks, cached: false, source: 'jiosaavn' });
+    } catch (err: any) {
+      console.warn(`JioSaavn related error for ${videoId}:`, err);
+      return jsonResponse({ results: [], cached: false, source: 'jiosaavn' });
+    }
+  }
+
   try {
-    const yt = await getYtMusic();
-    const upNext = await yt.music.getUpNext(videoId);
+    const yt = await withTimeout(getYtMusic(), YT_RELATED_TIMEOUT_MS, 'YouTube related init');
+    const upNext = await withTimeout(
+      yt.music.getUpNext(videoId),
+      YT_RELATED_TIMEOUT_MS,
+      'YouTube related'
+    );
 
     const tracks: TrackItem[] = [];
     const contents = upNext.contents || [];
@@ -25,7 +49,7 @@ export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Re
       const it = rawItem as any;
       if (!it.id && !it.endpoint?.payload?.videoId) continue;
       const id = it.id || it.endpoint?.payload?.videoId;
-      if (id === videoId) continue; // Skip currently playing track
+      if (id === videoId) continue;
 
       const title = it.title?.toString() || 'Unknown Title';
       const artist = Array.isArray(it.artists)
@@ -35,7 +59,7 @@ export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Re
       const duration = it.duration?.text || undefined;
       const durationSeconds = it.duration?.seconds || undefined;
 
-      const thumbnails = it.thumbnails || (it.thumbnail?.thumbnails) || [];
+      const thumbnails = it.thumbnails || it.thumbnail?.thumbnails || [];
       let bestThumbnail = '';
       if (Array.isArray(thumbnails) && thumbnails.length > 0) {
         bestThumbnail = thumbnails[thumbnails.length - 1]?.url || '';
@@ -43,9 +67,7 @@ export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Re
       if (!bestThumbnail && id) {
         bestThumbnail = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
       }
-      if (bestThumbnail.startsWith('//')) {
-        bestThumbnail = 'https:' + bestThumbnail;
-      }
+      bestThumbnail = upgradeThumbnailUrl(bestThumbnail);
 
       tracks.push({
         id,
@@ -59,12 +81,11 @@ export async function handleRelated(videoId: string, env: WorkerEnv): Promise<Re
       });
     }
 
-    // Cache for 30 minutes
     await setCached(env, cacheKey, tracks, 1800);
 
-    return jsonResponse({ results: tracks, cached: false });
+    return jsonResponse({ results: tracks, cached: false, source: 'youtube' });
   } catch (err: any) {
-    console.error(`Related error for ${videoId}:`, err);
-    return errorResponse(`Failed to fetch related tracks: ${err.message || err}`, 500);
+    console.warn(`Related error for ${videoId}:`, err?.message || err);
+    return jsonResponse({ results: [], cached: false });
   }
 }

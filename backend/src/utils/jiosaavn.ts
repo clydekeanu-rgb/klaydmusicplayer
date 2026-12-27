@@ -1,9 +1,53 @@
 import { decryptDesEcbBase64 } from './des';
+import { TrackItem } from '../types';
 
+export const SAAVN_ID_PREFIX = 'saavn_';
 const SAAVN_API_URL = 'https://www.jiosaavn.com/api.php';
 const SAAVN_DES_KEY = '38346591';
 const MIN_USABLE_KBPS = 96; // BitChord threshold: refuse 48/96 kbps downgrades
 const SAAVN_TIMEOUT_MS = 6000;
+
+export function isSaavnTrackId(id?: string | null): boolean {
+  return Boolean(id && id.startsWith(SAAVN_ID_PREFIX) && id.length > SAAVN_ID_PREFIX.length);
+}
+
+export function stripSaavnPrefix(id: string): string {
+  return id.startsWith(SAAVN_ID_PREFIX) ? id.slice(SAAVN_ID_PREFIX.length) : id;
+}
+
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label = 'Request'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+export function upgradeSaavnImage(rawUrl?: string): string {
+  const url = (rawUrl || '').trim().replace(/^http:\/\//i, 'https://');
+  if (!url) return '';
+  return url.replace(/-(?:50x50|150x150|250x250)(?=\.(?:jpg|jpeg|webp|png)(?:[?#]|$))/i, '-500x500');
+}
+
+export function upgradeThumbnailUrl(rawUrl?: string): string {
+  let url = (rawUrl || '').trim();
+  if (url.startsWith('//')) url = 'https:' + url;
+  if (!url) return '';
+  if (/googleusercontent\.com|ggpht\.com/i.test(url)) {
+    return url.replace(/=w\d+-h\d+/i, '=w544-h544').replace(/=s\d+/i, '=s544');
+  }
+  return upgradeSaavnImage(url);
+}
+
+function formatDuration(seconds?: number): string | undefined {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 const SAAVN_HEADERS: Record<string, string> = {
   Accept: 'application/json',
@@ -42,6 +86,9 @@ export interface SaavnArtistItem {
 export interface SaavnRawSong {
   id?: string;
   title?: string;
+  subtitle?: string;
+  image?: string;
+  language?: string;
   explicit_content?: string | boolean;
   more_info?: {
     album?: string;
@@ -297,6 +344,164 @@ async function fetchSaavnDetails(songId: string, fetchFn: typeof fetch): Promise
   return (firstObj as SaavnRawSong) || null;
 }
 
+function buildSaavnStreamMatch(
+  songData: SaavnRawSong,
+  fallbackTitle: string,
+  fallbackArtist: string,
+  fallbackDuration?: number,
+  enforceMinKbps = true
+): SaavnStreamMatch | null {
+  const id = songData?.id;
+  const encrypted = songData?.more_info?.encrypted_media_url;
+  if (!id || !encrypted) return null;
+
+  let decrypted = '';
+  try {
+    decrypted = decryptDesEcbBase64(encrypted, SAAVN_DES_KEY);
+  } catch {
+    return null;
+  }
+  if (!decrypted) return null;
+
+  const raw320 = songData.more_info?.['320kbps'];
+  const supports320 = raw320 === true || String(raw320).toLowerCase() === 'true';
+  const best = selectBestSaavnStream(decrypted, supports320);
+  if (!best || !best.url) return null;
+
+  if (enforceMinKbps && best.kbps !== null && best.kbps <= MIN_USABLE_KBPS) {
+    return null;
+  }
+
+  const artists = extractPrimaryArtists(songData);
+  const durNum = Number(songData.more_info?.duration);
+
+  return {
+    url: best.url,
+    kbps: best.kbps,
+    bitrate: (best.kbps || 160) * 1000,
+    mimeType: best.url.toLowerCase().includes('.mp3') ? 'audio/mpeg' : 'audio/mp4',
+    matchedId: id,
+    matchedTitle: decodeHtmlEntities(songData.title || fallbackTitle),
+    matchedArtist: artists.join(', ') || fallbackArtist,
+    durationSeconds: Number.isFinite(durNum) && durNum > 0 ? durNum : fallbackDuration,
+    explicit: isExplicitSong(songData),
+  };
+}
+
+export function mapSaavnSongToTrack(song: SaavnRawSong): TrackItem | null {
+  if (!song?.id || !song?.title) return null;
+  const rawArtists = extractPrimaryArtists(song);
+  const artist = rawArtists.join(', ') || decodeHtmlEntities(song.subtitle || 'Unknown Artist');
+  const album = song.more_info?.album ? decodeHtmlEntities(song.more_info.album) : undefined;
+  const durNum = Number(song.more_info?.duration);
+  const durationSeconds = Number.isFinite(durNum) && durNum > 0 ? durNum : undefined;
+  const thumbnail = upgradeSaavnImage(song.image);
+
+  return {
+    id: `${SAAVN_ID_PREFIX}${song.id}`,
+    title: decodeHtmlEntities(song.title),
+    artist,
+    album,
+    duration: formatDuration(durationSeconds),
+    durationSeconds,
+    thumbnail,
+    thumbnails: thumbnail ? [{ url: thumbnail, width: 500, height: 500 }] : [],
+  };
+}
+
+export async function searchJioSaavnTracks(
+  query: string,
+  limit = 20,
+  fetchFn: typeof fetch = fetch
+): Promise<TrackItem[]> {
+  const cleaned = query.trim();
+  if (!cleaned) return [];
+
+  const params = new URLSearchParams({
+    __call: 'search.getResults',
+    _format: 'json',
+    _marker: '0',
+    api_version: '4',
+    ctx: 'android',
+    q: cleaned,
+    p: '1',
+    n: String(Math.max(1, Math.min(30, limit))),
+  });
+
+  const searchRes = await fetchWithTimeout(`${SAAVN_API_URL}?${params.toString()}`, fetchFn);
+  if (!searchRes.ok) {
+    throw new Error(`JioSaavn search returned HTTP ${searchRes.status}`);
+  }
+
+  const searchData = (await searchRes.json()) as { results?: SaavnRawSong[] };
+  const results = Array.isArray(searchData?.results) ? searchData.results : [];
+  const tracks: TrackItem[] = [];
+  for (const song of results) {
+    const mapped = mapSaavnSongToTrack(song);
+    if (mapped) tracks.push(mapped);
+  }
+  return tracks;
+}
+
+export async function getJioSaavnTrackMetadata(
+  rawSongId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<TrackItem | null> {
+  const song = await fetchSaavnDetails(rawSongId, fetchFn);
+  if (!song) return null;
+  return mapSaavnSongToTrack(song);
+}
+
+export async function getJioSaavnRelatedTracks(
+  rawSongId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<TrackItem[]> {
+  const params = new URLSearchParams({
+    __call: 'reco.getreco',
+    _format: 'json',
+    _marker: '0',
+    api_version: '4',
+    ctx: 'android',
+    pid: rawSongId,
+    language: 'english',
+  });
+
+  const res = await fetchWithTimeout(`${SAAVN_API_URL}?${params.toString()}`, fetchFn);
+  if (!res.ok) return [];
+
+  const root = (await res.json()) as any;
+  let items: SaavnRawSong[] = [];
+  if (Array.isArray(root)) {
+    items = root;
+  } else if (root && typeof root === 'object') {
+    const list = root[rawSongId];
+    if (Array.isArray(list)) {
+      items = list;
+    } else {
+      const firstArr = Object.values(root).find((v) => Array.isArray(v));
+      if (Array.isArray(firstArr)) items = firstArr as SaavnRawSong[];
+    }
+  }
+
+  const tracks: TrackItem[] = [];
+  for (const song of items) {
+    if (!song?.id || song.id === rawSongId) continue;
+    const mapped = mapSaavnSongToTrack(song);
+    if (mapped) tracks.push(mapped);
+  }
+  return tracks;
+}
+
+export async function resolveJioSaavnStreamById(
+  rawSongId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<SaavnStreamMatch | null> {
+  if (!rawSongId) return null;
+  const songData = await fetchSaavnDetails(rawSongId, fetchFn);
+  if (!songData) return null;
+  return buildSaavnStreamMatch(songData, '', '', undefined, false);
+}
+
 export async function resolveJioSaavnStream(
   target: TrackMatchTarget,
   fetchFn: typeof fetch = fetch
@@ -337,40 +542,14 @@ export async function resolveJioSaavnStream(
       if (detailed) songData = detailed;
     }
 
-    const encrypted = songData.more_info?.encrypted_media_url;
-    if (!encrypted) continue;
-
-    let decrypted = '';
-    try {
-      decrypted = decryptDesEcbBase64(encrypted, SAAVN_DES_KEY);
-    } catch {
-      continue;
-    }
-    if (!decrypted) continue;
-
-    const raw320 = songData.more_info?.['320kbps'];
-    const supports320 = raw320 === true || String(raw320).toLowerCase() === 'true';
-    const best = selectBestSaavnStream(decrypted, supports320);
-    if (!best || !best.url) continue;
-
-    if (best.kbps !== null && best.kbps <= MIN_USABLE_KBPS) {
-      continue;
-    }
-
-    const artists = extractPrimaryArtists(songData);
-    const durNum = Number(songData.more_info?.duration);
-
-    return {
-      url: best.url,
-      kbps: best.kbps,
-      bitrate: (best.kbps || 160) * 1000,
-      mimeType: best.url.toLowerCase().includes('.mp3') ? 'audio/mpeg' : 'audio/mp4',
-      matchedId: id,
-      matchedTitle: decodeHtmlEntities(songData.title || target.title),
-      matchedArtist: artists.join(', ') || cleanArtist,
-      durationSeconds: Number.isFinite(durNum) && durNum > 0 ? durNum : target.durationSeconds,
-      explicit: isExplicitSong(songData),
-    };
+    const match = buildSaavnStreamMatch(
+      songData,
+      target.title,
+      cleanArtist,
+      target.durationSeconds,
+      true
+    );
+    if (match) return match;
   }
 
   return null;
