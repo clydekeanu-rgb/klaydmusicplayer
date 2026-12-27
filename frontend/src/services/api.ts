@@ -102,6 +102,65 @@ export async function checkApiHealth(urlToTest?: string, timeoutMs = 20000): Pro
   }
 }
 
+export type ServerWakeStatus = 'idle' | 'waking' | 'ready';
+
+let wakeServerSent = false;
+let serverWakeStatus: ServerWakeStatus = 'idle';
+const serverStatusListeners = new Set<(status: ServerWakeStatus) => void>();
+
+function setServerWakeStatus(next: ServerWakeStatus): void {
+  if (serverWakeStatus === next) return;
+  serverWakeStatus = next;
+  for (const listener of serverStatusListeners) {
+    try {
+      listener(next);
+    } catch {}
+  }
+}
+
+export function getServerStatus(): ServerWakeStatus {
+  return serverWakeStatus;
+}
+
+export function subscribeServerStatus(listener: (status: ServerWakeStatus) => void): () => void {
+  serverStatusListeners.add(listener);
+  return () => {
+    serverStatusListeners.delete(listener);
+  };
+}
+
+export function wakeServer(timeoutMs = 60000): void {
+  if (wakeServerSent || typeof window === 'undefined' || typeof fetch !== 'function') return;
+  wakeServerSent = true;
+  setServerWakeStatus('waking');
+
+  const base = getApiBase();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  fetch(`${base}/health`, {
+    method: 'GET',
+    cache: 'no-store',
+    keepalive: true,
+    ...(controller ? { signal: controller.signal } : {}),
+  })
+    .then((res) => {
+      if (res.ok) {
+        setServerWakeStatus('ready');
+      } else if (serverWakeStatus === 'waking') {
+        setServerWakeStatus('idle');
+      }
+    })
+    .catch(() => {
+      if (serverWakeStatus === 'waking') {
+        setServerWakeStatus('idle');
+      }
+    })
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+}
+
 export async function searchTracks(query: string): Promise<Track[]> {
   if (!query.trim()) return [];
   const base = getApiBase();
@@ -113,6 +172,7 @@ export async function searchTracks(query: string): Promise<Track[]> {
   if (!contentType.includes('application/json')) {
     throw new Error('API returned an HTML response instead of JSON. Ensure your API backend is running or set the API base URL in Settings.');
   }
+  setServerWakeStatus('ready');
   const data = await res.json();
   return data.results || [];
 }

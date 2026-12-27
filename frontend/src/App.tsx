@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePlayer } from './state/usePlayerStore';
 import { useColorExtractor } from './hooks/useColorExtractor';
-import { searchTracks } from './services/api';
+import {
+  searchTracks,
+  ServerWakeStatus,
+  getServerStatus,
+  subscribeServerStatus,
+} from './services/api';
 import { getFavorites, getHistory } from './services/storage';
 import { Track } from './types';
 import { Header } from './components/Header';
@@ -60,10 +65,29 @@ export function App() {
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [serverStatus, setServerStatus] = useState<ServerWakeStatus>(getServerStatus);
+  const [searchWaitSeconds, setSearchWaitSeconds] = useState(0);
   const [favorites, setFavorites] = useState<Track[]>([]);
   const [history, setHistory] = useState<Track[]>([]);
 
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setServerStatus(getServerStatus());
+    return subscribeServerStatus(setServerStatus);
+  }, []);
+
+  useEffect(() => {
+    if (!isSearching) {
+      setSearchWaitSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const interval = setInterval(() => {
+      setSearchWaitSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isSearching]);
 
   // Load favorites & history from IndexedDB
   const refreshLibrary = React.useCallback(async () => {
@@ -131,6 +155,31 @@ export function App() {
   useEffect(() => {
     handleSearch('Top Hits 2026');
   }, [handleSearch]);
+
+  const isWakingServer = isSearching && serverStatus !== 'ready' && searchWaitSeconds >= 2;
+
+  const renderSearchLoading = (defaultLabel: string, paddingClass: string) => (
+    <div className={`${paddingClass} px-4 flex flex-col items-center justify-center text-center gap-3`}>
+      <Loader2 className="w-7 h-7 animate-spin text-rose-500" />
+      {isWakingServer ? (
+        <div className="space-y-2 max-w-sm">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span>Waking up music server &middot; {searchWaitSeconds}s</span>
+          </div>
+          <p className="text-xs text-white/55 leading-relaxed">
+            The server sleeps when idle, so the first load can take 30&ndash;60 seconds. Hang tight &mdash; your search will appear automatically.
+          </p>
+        </div>
+      ) : (
+        <p className="text-xs sm:text-sm text-white/40">
+          {serverStatus === 'ready' && searchWaitSeconds >= 2
+            ? 'Server is awake — loading songs...'
+            : defaultLabel}
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -210,10 +259,7 @@ export function App() {
               {/* Search Results in Mobile Search Tab */}
               <div className="pt-2">
                 {isSearching ? (
-                  <div className="py-16 flex flex-col items-center justify-center text-white/40 gap-3">
-                    <Loader2 className="w-7 h-7 animate-spin text-rose-500" />
-                    <p className="text-xs">Searching music database...</p>
-                  </div>
+                  renderSearchLoading('Searching music database...', 'py-16')
                 ) : searchResults.length > 0 ? (
                   <TrackList
                     tracks={searchResults}
@@ -287,10 +333,7 @@ export function App() {
 
               {/* Main Track List / States */}
               {isSearching ? (
-                <div className="py-20 flex flex-col items-center justify-center text-white/40 gap-3">
-                  <Loader2 className="w-7 h-7 animate-spin text-rose-500" />
-                  <p className="text-xs sm:text-sm">Fetching songs...</p>
-                </div>
+                renderSearchLoading('Fetching songs...', 'py-20')
               ) : searchResults.length > 0 ? (
                 <TrackList
                   tracks={searchResults}
