@@ -62,6 +62,7 @@ export function usePlayer() {
   const engineRef = useRef<PlayerEngine | null>(null);
   const castManagerRef = useRef<CastManager | null>(null);
   const isCastingRef = useRef(false);
+  const wasAirPlayActiveRef = useRef(false);
   const queueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(-1);
   const repeatModeRef = useRef<RepeatMode>('off');
@@ -125,7 +126,16 @@ export function usePlayer() {
         setPlaybackError(err);
       },
       onAirPlayStateChange: (info) => {
+        const wasActive = wasAirPlayActiveRef.current;
+        wasAirPlayActiveRef.current = info.active;
         setAirPlayInfo(info);
+        if (info.active && !wasActive) {
+          setIsLyricsOpen(true);
+          setIsQueueOpen(false);
+          if (currentTrackRef.current) {
+            setIsFullPlayerOpen(true);
+          }
+        }
       },
     });
 
@@ -149,9 +159,12 @@ export function usePlayer() {
           engine.pause();
           setNeedsTapToPlay(false);
           setPlaybackError(null);
+          setIsLyricsOpen(true);
+          setIsQueueOpen(false);
 
           const activeTrack = currentTrackRef.current;
           if (activeTrack) {
+            setIsFullPlayerOpen(true);
             const q = queueRef.current.length > 0 ? queueRef.current : [activeTrack];
             const idx = Math.max(
               0,

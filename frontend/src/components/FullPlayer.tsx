@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Play,
@@ -80,7 +80,17 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   onCycleRepeat,
   onToggleFavorite,
 }) => {
-  const [viewMode, setViewMode] = useState<'art' | 'lyrics'>('art');
+  const [viewMode, setViewMode] = useState<'art' | 'lyrics'>('lyrics');
+  const wasCastConnectedRef = useRef(Boolean(cast?.isConnected));
+
+  useEffect(() => {
+    const isConnected = Boolean(cast?.isConnected);
+    if (isConnected && !wasCastConnectedRef.current) {
+      setViewMode('lyrics');
+    }
+    wasCastConnectedRef.current = isConnected;
+  }, [cast?.isConnected]);
+
   const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
@@ -110,19 +120,8 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
             <ChevronDown className="w-6 h-6" />
           </button>
 
-          {/* Mode switch: Artwork vs Live Lyrics */}
+          {/* Mode switch: Live Lyrics vs Artwork */}
           <div className="flex items-center p-1 rounded-full bg-white/[0.08] border border-white/10 backdrop-blur-xl shadow-lg">
-            <button
-              onClick={() => setViewMode('art')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                viewMode === 'art'
-                  ? 'bg-white text-black shadow-md'
-                  : 'text-white/60 hover:text-white'
-              }`}
-            >
-              <Disc3 className="w-3.5 h-3.5" />
-              <span>Artwork</span>
-            </button>
             <button
               onClick={() => setViewMode('lyrics')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
@@ -133,6 +132,17 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
             >
               <Mic2 className="w-3.5 h-3.5" />
               <span>Lyrics</span>
+            </button>
+            <button
+              onClick={() => setViewMode('art')}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                viewMode === 'art'
+                  ? 'bg-white text-black shadow-md'
+                  : 'text-white/60 hover:text-white'
+              }`}
+            >
+              <Disc3 className="w-3.5 h-3.5" />
+              <span>Artwork</span>
             </button>
           </div>
 
