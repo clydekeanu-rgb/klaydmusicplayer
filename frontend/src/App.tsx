@@ -183,7 +183,7 @@ export function App() {
 
   return (
     <div
-      className="flex flex-col h-screen w-screen overflow-hidden text-white font-sans transition-colors duration-1000 bg-[#08080c]"
+      className="flex flex-col h-[100dvh] w-full overflow-hidden text-white font-sans transition-colors duration-1000 bg-[#08080c]"
       style={{
         background: `radial-gradient(circle at 15% 15%, var(--theme-bg-start, #100b14) 0%, var(--theme-bg-end, #060609) 100%)`,
       }}
@@ -212,7 +212,7 @@ export function App() {
         />
 
         {/* Center Main Scrollable Area */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 space-y-6 pb-36 md:pb-8">
+        <main className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 space-y-6 pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-8">
           {/* Mobile Dedicated Search View (When Mobile Search Tab is Active) */}
           {mobileTab === 'search' && (
             <div className="md:hidden space-y-4 animate-in fade-in duration-200">

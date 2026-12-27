@@ -24,8 +24,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 select-none animate-in fade-in duration-150 overflow-y-auto">
-      <div className="bg-[#121216] border border-white/10 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-5 relative my-auto max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] select-none animate-in fade-in duration-150 overflow-y-auto">
+      <div className="bg-[#121216] border border-white/10 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-5 relative my-auto max-h-[85dvh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/5 pb-4">
           <div className="flex items-center gap-2.5">

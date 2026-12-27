@@ -32,7 +32,7 @@ export const MobileMiniPlayer: React.FC<MobileMiniPlayerProps> = ({
   return (
     <div
       onClick={onOpenFullPlayer}
-      className="md:hidden fixed bottom-[calc(3.75rem+max(0.5rem,env(safe-area-inset-bottom)))] left-3 right-3 z-40 bg-[#141420]/95 backdrop-blur-2xl border border-white/[0.12] rounded-2xl shadow-2xl shadow-black/90 p-2 select-none cursor-pointer group active:scale-[0.99] transition-transform overflow-hidden"
+      className="md:hidden fixed bottom-[calc(4.6rem+max(0.6rem,env(safe-area-inset-bottom)))] left-3 right-3 z-40 bg-[#141420]/95 backdrop-blur-2xl border border-white/[0.12] rounded-2xl shadow-2xl shadow-black/90 p-2 select-none cursor-pointer group active:scale-[0.99] transition-transform overflow-hidden"
     >
       <div className="flex items-center gap-3">
         {/* Album Artwork */}
