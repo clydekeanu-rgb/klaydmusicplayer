@@ -185,6 +185,7 @@ export interface StreamRequestOptions {
   durationSeconds?: number;
   enableFallbackMirror?: boolean;
   preferFallbackMirror?: boolean;
+  proxy?: boolean;
 }
 
 function buildStreamParams(options: StreamRequestOptions = {}): URLSearchParams {
@@ -202,6 +203,7 @@ function buildStreamParams(options: StreamRequestOptions = {}): URLSearchParams 
   if (options.enableFallbackMirror !== false && options.preferFallbackMirror) {
     params.set('prefer', 'fallback');
   }
+  if (options.proxy) params.set('proxy', '1');
   return params;
 }
 

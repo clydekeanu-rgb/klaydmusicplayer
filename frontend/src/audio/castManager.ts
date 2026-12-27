@@ -1,14 +1,9 @@
 import { RepeatMode, Track } from '../types';
-import {
-  AudioQuality,
-  getAbsoluteAudioProxyUrl,
-  prefetchTrackStream,
-} from '../services/api';
+import { AudioQuality, getAbsoluteAudioProxyUrl } from '../services/api';
 
 const CAST_SDK_URL = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
 const DEFAULT_MEDIA_RECEIVER_ID = 'CC1AD845';
 const MAX_CAST_QUEUE_ITEMS = 25;
-const ACTIVE_STREAM_LOOKUP_TIMEOUT_MS = 2500;
 
 declare global {
   interface Window {
@@ -64,13 +59,6 @@ function mapRepeatMode(repeatMode: RepeatMode): string {
   return chromeRepeat?.OFF || 'REPEAT_OFF';
 }
 
-function resolveWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
-  return Promise.race([
-    promise,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-  ]);
-}
-
 function buildQueueSlice(tracks: Track[], startIndex: number, repeatMode: RepeatMode): Track[] {
   if (tracks.length === 0) return [];
   const safeStart = Math.max(0, Math.min(startIndex, tracks.length - 1));
@@ -78,6 +66,12 @@ function buildQueueSlice(tracks: Track[], startIndex: number, repeatMode: Repeat
     return [...tracks.slice(safeStart), ...tracks.slice(0, safeStart)].slice(0, MAX_CAST_QUEUE_ITEMS);
   }
   return tracks.slice(safeStart, safeStart + MAX_CAST_QUEUE_ITEMS);
+}
+
+function formatCastError(err: any): string {
+  if (!err) return 'unknown error';
+  if (typeof err === 'string') return err;
+  return err.code || err.description || err.message || 'unknown error';
 }
 
 export class CastManager {
@@ -93,6 +87,7 @@ export class CastManager {
   private player: any = null;
   private controller: any = null;
   private lastKnownTime = 0;
+  private lastIdleErrorKey: string | null = null;
 
   constructor(events: CastManagerEvents) {
     this.events = events;
@@ -195,6 +190,9 @@ export class CastManager {
         this.emitAvailability();
 
         if (connected !== wasConnected) {
+          if (!connected) {
+            this.lastIdleErrorKey = null;
+          }
           this.events.onSessionChange(connected, this.deviceName);
           if (connected) {
             this.emitPlaybackSnapshot();
@@ -263,13 +261,29 @@ export class CastManager {
     const customData = mediaInfo?.customData || {};
     const metadata = mediaInfo?.metadata || {};
     const firstImage = Array.isArray(metadata.images) ? metadata.images[0]?.url : undefined;
+    const trackId = typeof customData.trackId === 'string' ? customData.trackId : undefined;
+
+    try {
+      const context = window.cast?.framework?.CastContext?.getInstance?.();
+      const mediaSession = context?.getCurrentSession?.()?.getMediaSession?.();
+      const idleReason = String(mediaSession?.idleReason || '').toUpperCase();
+      if (playerState === 'IDLE' && idleReason === 'ERROR') {
+        const key = `${trackId || 'unknown'}|${this.loadSeq}`;
+        if (this.lastIdleErrorKey !== key) {
+          this.lastIdleErrorKey = key;
+          this.events.onError('TV could not load this audio stream. Try skipping to another track.');
+        }
+      } else if (playerState === 'PLAYING') {
+        this.lastIdleErrorKey = null;
+      }
+    } catch {}
 
     this.events.onPlaybackUpdate({
       currentTime,
       duration,
       isPlaying,
       isBuffering,
-      trackId: typeof customData.trackId === 'string' ? customData.trackId : undefined,
+      trackId,
       title: metadata.title || customData.title,
       artist: metadata.artist || customData.artist,
       thumbnail: firstImage || customData.thumbnail,
@@ -310,6 +324,7 @@ export class CastManager {
   private buildMediaInfo(track: Track, url: string, mimeType: string): any {
     const chromeCast = window.chrome.cast;
     const mediaInfo = new chromeCast.media.MediaInfo(url, mimeType || 'audio/mp4');
+    mediaInfo.contentUrl = url;
     mediaInfo.streamType = chromeCast.media.StreamType.BUFFERED;
     if (track.durationSeconds && track.durationSeconds > 0) {
       mediaInfo.duration = track.durationSeconds;
@@ -322,7 +337,7 @@ export class CastManager {
     if (track.album) {
       metadata.albumName = track.album;
     }
-    if (track.thumbnail) {
+    if (track.thumbnail && /^https:\/\//i.test(track.thumbnail)) {
       metadata.images = [new chromeCast.Image(track.thumbnail)];
     }
     mediaInfo.metadata = metadata;
@@ -335,6 +350,21 @@ export class CastManager {
     return mediaInfo;
   }
 
+  private buildCastTrackUrl(track: Track, options: CastQueueOptions): string {
+    // Always route Cast TV playback through our backend proxy (?proxy=1) so the receiver gets
+    // clean CORS headers (OPTIONS -> 204, no conflicting Allow-Credentials) and no 302 hops.
+    // Direct aac.saavncdn.com returns 403 on CORS OPTIONS preflight with Range headers.
+    return getAbsoluteAudioProxyUrl(track.id, {
+      quality: options.quality,
+      title: track.title,
+      artist: track.artist,
+      durationSeconds: track.durationSeconds,
+      enableFallbackMirror: options.enableFallbackMirror,
+      preferFallbackMirror: options.preferFallbackMirror,
+      proxy: true,
+    });
+  }
+
   public async loadQueue(
     tracks: Track[],
     startIndex: number,
@@ -343,92 +373,76 @@ export class CastManager {
   ): Promise<void> {
     const context = window.cast?.framework?.CastContext?.getInstance?.();
     const session = context?.getCurrentSession?.();
-    const rawSession = session?.getSessionObj?.();
     const chromeCast = window.chrome?.cast;
     if (!session || !chromeCast || tracks.length === 0) return;
 
     const seq = ++this.loadSeq;
+    this.lastIdleErrorKey = null;
     const slice = buildQueueSlice(tracks, startIndex, options.repeatMode);
     if (slice.length === 0) return;
 
-    const activeTrack = slice[0];
-    const reqOpts = {
-      quality: options.quality,
-      title: activeTrack.title,
-      artist: activeTrack.artist,
-      durationSeconds: activeTrack.durationSeconds,
-      enableFallbackMirror: options.enableFallbackMirror,
-      preferFallbackMirror: options.preferFallbackMirror,
+    const startTime = startTimeSeconds > 0 ? startTimeSeconds : 0;
+    const activeMedia = this.buildMediaInfo(
+      slice[0],
+      this.buildCastTrackUrl(slice[0], options),
+      'audio/mp4'
+    );
+
+    const loadSingle = async (): Promise<void> => {
+      if (seq !== this.loadSeq || !this.isConnectedState) return;
+      const singleReq = new chromeCast.media.LoadRequest(activeMedia);
+      singleReq.autoplay = true;
+      if (startTime > 0) {
+        singleReq.currentTime = startTime;
+      }
+      try {
+        await session.loadMedia(singleReq);
+      } catch (err) {
+        if (seq !== this.loadSeq) return;
+        console.warn('Cast loadMedia failed:', err);
+        this.events.onError(`Failed to cast track (${formatCastError(err)}).`);
+      }
     };
 
-    // Resolve the active track to pass directUrl for JioSaavn (skips 302 hop on Render).
-    // YouTube-sourced tracks always use proxyUrl because googlevideo.com URLs are IP-bound.
-    const activeInfo = await resolveWithTimeout(
-      prefetchTrackStream(activeTrack.id, reqOpts),
-      ACTIVE_STREAM_LOOKUP_TIMEOUT_MS
-    );
-    if (seq !== this.loadSeq || !this.isConnectedState) return;
-
-    const activeUrl =
-      activeInfo?.source === 'jiosaavn' && activeInfo.directUrl
-        ? activeInfo.directUrl
-        : getAbsoluteAudioProxyUrl(activeTrack.id, reqOpts);
-    const activeMime = activeInfo?.mimeType || 'audio/mp4';
-
-    const items = slice.map((track, idx) => {
-      const url =
-        idx === 0
-          ? activeUrl
-          : getAbsoluteAudioProxyUrl(track.id, {
-              quality: options.quality,
-              title: track.title,
-              artist: track.artist,
-              durationSeconds: track.durationSeconds,
-              enableFallbackMirror: options.enableFallbackMirror,
-              preferFallbackMirror: options.preferFallbackMirror,
-            });
-      const mimeType = idx === 0 ? activeMime : 'audio/mp4';
-      const item = new chromeCast.media.QueueItem(this.buildMediaInfo(track, url, mimeType));
-      item.autoplay = true;
-      item.preloadTime = 10;
-      item.startTime = idx === 0 && startTimeSeconds > 0 ? startTimeSeconds : 0;
-      return item;
-    });
-
-    const loadSingleFallback = () =>
-      new Promise<void>((resolve) => {
-        const loadReq = new chromeCast.media.LoadRequest(items[0].media);
-        loadReq.autoplay = true;
-        loadReq.currentTime = startTimeSeconds > 0 ? startTimeSeconds : 0;
-        session
-          .loadMedia(loadReq)
-          .then(() => resolve())
-          .catch((err: any) => {
-            console.warn('Cast loadMedia failed:', err);
-            this.events.onError('Failed to cast track to TV.');
-            resolve();
-          });
+    // Prefer CAF v3 session.loadMedia with queueData when queuing multiple tracks;
+    // fall back to a clean single-track LoadRequest if the TV rejects queueData.
+    if (slice.length > 1 && chromeCast.media.QueueData && chromeCast.media.QueueItem) {
+      const items = slice.map((track, idx) => {
+        const media =
+          idx === 0
+            ? activeMedia
+            : this.buildMediaInfo(track, this.buildCastTrackUrl(track, options), 'audio/mp4');
+        const item = new chromeCast.media.QueueItem(media);
+        item.autoplay = true;
+        item.preloadTime = 10;
+        if (idx === 0 && startTime > 0) {
+          item.startTime = startTime;
+        }
+        return item;
       });
 
-    if (rawSession && typeof rawSession.queueLoad === 'function' && chromeCast.media.QueueLoadRequest) {
-      await new Promise<void>((resolve) => {
-        const queueReq = new chromeCast.media.QueueLoadRequest(items);
-        queueReq.startIndex = 0;
-        queueReq.repeatMode = mapRepeatMode(options.repeatMode);
+      const queueData = new chromeCast.media.QueueData();
+      queueData.items = items;
+      queueData.startIndex = 0;
+      queueData.repeatMode = mapRepeatMode(options.repeatMode);
 
-        rawSession.queueLoad(
-          queueReq,
-          () => resolve(),
-          (err: any) => {
-            console.warn('Cast queueLoad failed, falling back to single load:', err);
-            loadSingleFallback().then(resolve);
-          }
-        );
-      });
-      return;
+      const loadReq = new chromeCast.media.LoadRequest(activeMedia);
+      loadReq.autoplay = true;
+      if (startTime > 0) {
+        loadReq.currentTime = startTime;
+      }
+      loadReq.queueData = queueData;
+
+      try {
+        await session.loadMedia(loadReq);
+        return;
+      } catch (err) {
+        if (seq !== this.loadSeq || !this.isConnectedState) return;
+        console.warn('Cast queue loadMedia failed, retrying single track:', err);
+      }
     }
 
-    await loadSingleFallback();
+    await loadSingle();
   }
 
   public play(): void {
